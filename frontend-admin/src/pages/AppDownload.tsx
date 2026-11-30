@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { supabase } from '../lib/supabase';
 import {
   ArrowLeft,
   Check,
@@ -48,6 +49,38 @@ export default function AppDownload() {
   const navigate = useNavigate();
   const [copiedLink, setCopiedLink] = useState(false);
   const [installGuide, setInstallGuide] = useState<InstallGuide | null>(null);
+  const [apps, setApps] = useState<MobileApp[]>(MOBILE_APPS);
+
+  useEffect(() => {
+    supabase
+      .from('settings')
+      .select('value')
+      .eq('key', 'hr_app_release')
+      .maybeSingle()
+      .then(({ data }) => {
+        if (data?.value) {
+          try {
+            const parsed = typeof data.value === 'string' ? JSON.parse(data.value) : data.value;
+            if (parsed && typeof parsed === 'object') {
+              setApps((prev) =>
+                prev.map((app) => {
+                  if (app.name === 'HR Studio Mobile') {
+                    return {
+                      ...app,
+                      androidUrl: parsed.download_url_android || app.androidUrl,
+                      iosUrl: parsed.download_url_ios || app.iosUrl,
+                    };
+                  }
+                  return app;
+                })
+              );
+            }
+          } catch (e) {
+            console.warn('Failed to parse hr_app_release:', e);
+          }
+        }
+      });
+  }, []);
 
   const handleCopyShareLink = async () => {
     try {
@@ -90,7 +123,7 @@ export default function AppDownload() {
         </header>
 
         <section className="grid grid-cols-1 gap-5 md:grid-cols-2">
-          {MOBILE_APPS.map((app) => (
+          {apps.map((app) => (
             <article key={app.label} className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-[#121214]">
               <div className="mb-5 flex items-center gap-4">
                 <AppIcon
