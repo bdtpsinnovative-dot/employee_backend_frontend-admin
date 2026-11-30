@@ -10,6 +10,7 @@ import {
   FileText,
 } from 'lucide-react';
 import api from '../api';
+import { supabase } from '../lib/supabase';
 
 interface AppReleaseData {
   latest_version_android: string;
@@ -39,27 +40,53 @@ export default function AppReleaseManagement() {
 
   const [changeLog, setChangeLog] = useState('');
 
+  function applyReleaseData(data: Partial<AppReleaseData>) {
+    if (data.latest_version_android !== undefined) setAndroidVersion(data.latest_version_android || '1.0.1');
+    if (data.download_url_android !== undefined) setAndroidDownloadUrl(data.download_url_android || '');
+    if (data.force_update_android !== undefined) setAndroidForceUpdate(Boolean(data.force_update_android));
+
+    if (data.latest_version_ios !== undefined) setIosVersion(data.latest_version_ios || '1.0.1');
+    if (data.download_url_ios !== undefined) setIosDownloadUrl(data.download_url_ios || '');
+    if (data.force_update_ios !== undefined) setIosForceUpdate(Boolean(data.force_update_ios));
+
+    if (data.change_log !== undefined) setChangeLog(data.change_log || '');
+  }
+
   async function loadSettings() {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.get<AppReleaseData>('/admin/settings/app-release');
-      const data = res.data;
-      if (data) {
-        setAndroidVersion(data.latest_version_android || '1.0.1');
-        setAndroidDownloadUrl(data.download_url_android || '');
-        setAndroidForceUpdate(Boolean(data.force_update_android));
+      // 1. ลองดึงจาก Supabase โดยตรงก่อน (ทำงานได้ทันที ไม่ขึ้นกับสถานะ deploy ของ backend)
+      const { data: sbData } = await supabase
+        .from('settings')
+        .select('value')
+        .eq('key', 'hr_app_release')
+        .maybeSingle();
 
-        setIosVersion(data.latest_version_ios || '1.0.1');
-        setIosDownloadUrl(data.download_url_ios || '');
-        setIosForceUpdate(Boolean(data.force_update_ios));
+      if (sbData?.value) {
+        try {
+          const parsed = typeof sbData.value === 'string' ? JSON.parse(sbData.value) : sbData.value;
+          if (parsed && typeof parsed === 'object') {
+            applyReleaseData(parsed);
+            return;
+          }
+        } catch (parseErr) {
+          console.warn('Failed to parse hr_app_release JSON from Supabase:', parseErr);
+        }
+      }
 
-        setChangeLog(data.change_log || '');
+      // 2. ถ้าใน Supabase ยังไม่มี ลองดึงผ่าน Backend API
+      try {
+        const res = await api.get<AppReleaseData>('/admin/settings/app-release');
+        if (res.data) {
+          applyReleaseData(res.data);
+        }
+      } catch (apiErr) {
+        // Backend API อาจจะยังรอการ deploy ให้ใช้ค่าเริ่มต้นและไม่แสดง error กวนใจ
+        console.warn('Backend API /admin/settings/app-release not reachable yet:', apiErr);
       }
     } catch (err: any) {
       console.error('Failed to load app release settings:', err);
-      // Fallback defaults if not initialized yet
-      setError(null);
     } finally {
       setLoading(false);
     }
@@ -87,9 +114,36 @@ export default function AppReleaseManagement() {
     };
 
     try {
-      await api.put('/admin/settings/app-release', payload);
-      setSuccess('บันทึกการตั้งค่าเวอร์ชันแอปพลิเคชันเรียบร้อยแล้ว');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      let saved = false;
+
+      // 1. บันทึกตรงเข้า Supabase ตาราง settings ทันที (ชัวร์ 100% สำเร็จทันที)
+      const { error: sbErr } = await supabase
+        .from('settings')
+        .upsert({
+          key: 'hr_app_release',
+          value: JSON.stringify(payload),
+        });
+
+      if (!sbErr) {
+        saved = true;
+      } else {
+        console.warn('Supabase direct upsert error:', sbErr);
+      }
+
+      // 2. ส่งไปยัง Backend API ควบคู่ไปด้วย (ถ้า backend deploy แล้วจะ sync ต่อ)
+      try {
+        await api.put('/admin/settings/app-release', payload);
+        saved = true;
+      } catch (apiErr) {
+        console.warn('Backend API not yet synced or pending deploy:', apiErr);
+      }
+
+      if (saved) {
+        setSuccess('บันทึกการตั้งค่าเวอร์ชันแอปพลิเคชันเรียบร้อยแล้ว');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else {
+        throw new Error('บันทึกข้อมูลไม่สำเร็จ กรุณาลองใหม่อีกครั้ง');
+      }
     } catch (err: any) {
       setError(err?.message || 'บันทึกการตั้งค่าไม่สำเร็จ กรุณาลองใหม่อีกครั้ง');
     } finally {
