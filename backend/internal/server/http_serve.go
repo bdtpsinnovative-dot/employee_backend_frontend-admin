@@ -388,7 +388,6 @@ func registerRoutes(
 		api.GET("/notifications", notifH.GetMyNotifications)     // ดึงรายการแจ้งเตือน
 		api.PATCH("/notifications/read-all", notifH.MarkAllRead) // mark ทั้งหมดว่าอ่านแล้ว
 		api.PATCH("/notifications/:id/read", notifH.MarkRead)    // mark รายการเดียวว่าอ่านแล้ว
-		api.POST("/chat/notify", chatNotifH.HandleIncomingMessage) // แจ้งเตือนแชทลูกค้าใหม่
 
 		// การตั้งค่าระบบ (Settings)
 		api.GET("/settings/checkin-mode", settingH.GetCheckInMode)
