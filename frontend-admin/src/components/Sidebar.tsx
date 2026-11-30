@@ -14,6 +14,7 @@ import {
   Kanban,
   LogOut,
   Settings,
+  Smartphone,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { fetchPendingRequests } from '../services/adminApi';
@@ -270,6 +271,12 @@ export default function Sidebar({ isOpen, onClose, currentUser, tasksSearch = ''
       label: 'จัดการทีมและแบรนด์',
       adminOnly: true,
       isActiveOverride: isOrganizationSettings,
+    },
+    {
+      to: '/app-release',
+      icon: Smartphone,
+      label: 'จัดการเวอร์ชันแอป (Admin)',
+      adminOnly: true,
     },
   ];
 
