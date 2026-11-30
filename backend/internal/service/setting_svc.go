@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -9,6 +10,17 @@ import (
 	"github.com/Nattamon123/employee/backend/internal/repository"
 	"github.com/google/uuid"
 )
+
+type AppReleaseSettings struct {
+	LatestVersionAndroid string `json:"latest_version_android"`
+	DownloadURLAndroid   string `json:"download_url_android"`
+	ForceUpdateAndroid   bool   `json:"force_update_android"`
+	LatestVersionIOS     string `json:"latest_version_ios"`
+	DownloadURLIOS       string `json:"download_url_ios"`
+	ForceUpdateIOS       bool   `json:"force_update_ios"`
+	ReleaseDate          string `json:"release_date"`
+	ChangeLog            string `json:"change_log"`
+}
 
 type SettingService struct {
 	repo *repository.SettingRepo
@@ -103,4 +115,38 @@ func containsFold(values []string, target string) bool {
 		}
 	}
 	return false
+}
+
+// GetAppReleaseSettings ดึงข้อมูลการตั้งค่าเวอร์ชันแอปพลิเคชันล่าสุด (สำหรับ Check Update)
+func (s *SettingService) GetAppReleaseSettings(ctx context.Context) (AppReleaseSettings, error) {
+	defaultSettings := AppReleaseSettings{
+		LatestVersionAndroid: "1.0.1",
+		DownloadURLAndroid:   "https://pub-2a877f7cc07b481ca09dec82cb240465.r2.dev/releases/hr-app.apk",
+		ForceUpdateAndroid:   false,
+		LatestVersionIOS:     "1.0.1",
+		DownloadURLIOS:       "https://testflight.apple.com/join/BXMvdwVM",
+		ForceUpdateIOS:       false,
+		ReleaseDate:          "2026-11-30",
+		ChangeLog:            "อัปเดตระบบแชทและปรับปรุงประสิทธิภาพทั่วไป",
+	}
+
+	val, err := s.repo.Get(ctx, "hr_app_release")
+	if err != nil || val == "" {
+		return defaultSettings, nil
+	}
+
+	var parsed AppReleaseSettings
+	if err := json.Unmarshal([]byte(val), &parsed); err != nil {
+		return defaultSettings, nil
+	}
+	return parsed, nil
+}
+
+// SetAppReleaseSettings บันทึกการตั้งค่าเวอร์ชันแอปพลิเคชัน (บันทึกจากหน้าเว็บแอดมิน)
+func (s *SettingService) SetAppReleaseSettings(ctx context.Context, settings AppReleaseSettings) error {
+	bytes, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	return s.repo.Upsert(ctx, "hr_app_release", string(bytes))
 }

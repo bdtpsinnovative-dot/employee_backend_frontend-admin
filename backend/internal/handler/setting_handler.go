@@ -161,3 +161,31 @@ func (h *SettingHandler) AddProfileTeam(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true, "data": teams})
 }
+
+// CheckUpdate GET /api/check-update หรือ GET /check-update (สาธารณะสำหรับแอปตรวจสอบเวอร์ชัน)
+func (h *SettingHandler) CheckUpdate(c *gin.Context) {
+	settings, err := h.svc.GetAppReleaseSettings(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get app release settings"})
+		return
+	}
+	c.JSON(http.StatusOK, settings)
+}
+
+// UpdateAppRelease PUT /admin/settings/app-release (สำหรับหน้าเว็บแอดมินจัดการเวอร์ชัน)
+func (h *SettingHandler) UpdateAppRelease(c *gin.Context) {
+	var body service.AppReleaseSettings
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "ข้อมูลไม่ถูกต้อง: " + err.Error()})
+		return
+	}
+	if err := h.svc.SetAppReleaseSettings(c.Request.Context(), body); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "บันทึกการตั้งค่าไม่สำเร็จ: " + err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"ok":      true,
+		"message": "อัปเดตการตั้งค่าแอปพลิเคชันสำเร็จ",
+		"data":    body,
+	})
+}

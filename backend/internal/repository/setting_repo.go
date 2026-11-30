@@ -17,17 +17,25 @@ func NewSettingRepo(db *sqlx.DB) *SettingRepo {
 	return &SettingRepo{db: db}
 }
 
-// Get ดึงค่า config ตาม key
+// Get ดึงค่า config ตาม key (รองรับทั้งตาราง settings และ system_settings)
 func (r *SettingRepo) Get(ctx context.Context, key string) (string, error) {
 	var val string
-	err := r.db.GetContext(ctx, &val, "SELECT value FROM settings WHERE key = $1", key)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return "", nil
-		}
-		return "", err
+	err := r.db.GetContext(ctx, &val, "SELECT value::text FROM settings WHERE key = $1", key)
+	if err == nil && val != "" {
+		return val, nil
 	}
-	return val, nil
+
+	// ค้นหาเพิ่มเติมจากตาราง system_settings เผื่อถูกบันทึกมาจาก admin console
+	err = r.db.GetContext(ctx, &val, "SELECT value::text FROM system_settings WHERE key = $1", key)
+	if err == nil && val != "" {
+		return val, nil
+	}
+
+	if err != nil && err != sql.ErrNoRows {
+		// ถ้ามี error อื่นๆ ให้ปล่อยผ่าน fallback
+		return "", nil
+	}
+	return "", nil
 }
 
 // Upsert บันทึกหรืออัปเดตค่า config

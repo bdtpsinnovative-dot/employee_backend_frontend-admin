@@ -231,6 +231,10 @@ func registerRoutes(
 		c.JSON(200, gin.H{"status": "ok", "service": "nexhr-api"})
 	})
 
+	// ─── ระบบตรวจสอบเวอร์ชันแอปพลิเคชัน (สาธารณะ) ───
+	r.GET("/api/check-update", settingH.CheckUpdate)
+	r.GET("/check-update", settingH.CheckUpdate)
+
 	// ─── ระบบแจ้งเตือนแชท Omnichannel (สำหรับ n8n หรือ Database Webhook) ───
 	r.POST("/api/chat/notify", chatNotifH.HandleIncomingMessage)
 	r.POST("/api/v1/chat/notify", chatNotifH.HandleIncomingMessage)
@@ -438,6 +442,8 @@ func registerRoutes(
 		admin.PATCH("/users/:id/unbind-device", adminH.UnbindDevice)     // ปลดล็อคเครื่องมือถือ
 		admin.GET("/settings/profile-teams", settingH.GetProfileTeams)
 		admin.POST("/settings/profile-teams", settingH.AddProfileTeam)
+		admin.GET("/settings/app-release", settingH.CheckUpdate)
+		admin.PUT("/settings/app-release", settingH.UpdateAppRelease)
 		admin.GET("/settings/teams", settingH.GetTeams)
 		admin.POST("/settings/teams", settingH.CreateTeam)
 		admin.GET("/settings/positions", settingH.GetPositions)
