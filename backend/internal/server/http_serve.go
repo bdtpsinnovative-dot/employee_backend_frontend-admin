@@ -89,6 +89,7 @@ func New(cfg *config.Config) (*Server, error) {
 	holidaySvc := service.NewHolidayService(holidayRepo)
 	locationSvc := service.NewLocationService(locationRepo)
 	notifSvc := service.NewNotificationService(notifRepo, userRepo, firebaseSvc)
+	chatNotifSvc := service.NewChatNotificationService(db, firebaseSvc, notifRepo)
 	taskSvc := service.NewTaskService(taskRepo, userRepo, firebaseSvc, notifSvc)
 	storageSvc, err := service.NewStorageService()
 	if err != nil {
@@ -110,6 +111,7 @@ func New(cfg *config.Config) (*Server, error) {
 	notifH := handler.NewNotificationHandler(notifSvc)
 	settingH := handler.NewSettingHandler(settingSvc)
 	piRecordH := handler.NewPIRecordHandler(piRecordRepo)
+	chatNotifH := handler.NewChatNotificationHandler(chatNotifSvc)
 
 	// ระบบตรวจเวลาและส่งแจ้งเตือนเช็คอินเข้างานล่วงหน้า 5 นาที
 	reminderSvc := service.NewAttendanceReminderService(
@@ -185,7 +187,7 @@ func New(cfg *config.Config) (*Server, error) {
 		AllowCredentials: true,
 	}))
 
-	registerRoutes(router, cfg, userSvc, authH, userH, attendanceH, leaveH, offsiteH, holidayH, shippingScheduleH, adminH, uploadH, taskH, brandCategoryH, taskEventH, notifH, settingH, piRecordH, reminderH, backupH, posH, maintenanceGate)
+	registerRoutes(router, cfg, userSvc, authH, userH, attendanceH, leaveH, offsiteH, holidayH, shippingScheduleH, adminH, uploadH, taskH, brandCategoryH, taskEventH, notifH, settingH, piRecordH, reminderH, backupH, posH, chatNotifH, maintenanceGate)
 
 	return &Server{router: router, cfg: cfg}, nil
 }
@@ -221,12 +223,17 @@ func registerRoutes(
 	reminderH *handler.AttendanceReminderHandler,
 	backupH *handler.BackupHandler,
 	posH *handler.PosHandler,
+	chatNotifH *handler.ChatNotificationHandler,
 	maintenanceGate *middleware.MaintenanceGate,
 ) {
 	// ตรวจสอบว่า server ยังทำงานอยู่ (ไม่ต้องล็อกอิน)
 	r.GET("/ping", func(c *gin.Context) {
 		c.JSON(200, gin.H{"status": "ok", "service": "nexhr-api"})
 	})
+
+	// ─── ระบบแจ้งเตือนแชท Omnichannel (สำหรับ n8n หรือ Database Webhook) ───
+	r.POST("/api/chat/notify", chatNotifH.HandleIncomingMessage)
+	r.POST("/api/v1/chat/notify", chatNotifH.HandleIncomingMessage)
 
 	// ─── ระบบทริกเกอร์แจ้งเตือนเช็คอินเข้างาน (สำหรับ Cron / Background Trigger) ───
 	r.GET("/api/v1/cron/checkin-reminders", reminderH.TriggerReminders)
@@ -377,6 +384,7 @@ func registerRoutes(
 		api.GET("/notifications", notifH.GetMyNotifications)     // ดึงรายการแจ้งเตือน
 		api.PATCH("/notifications/read-all", notifH.MarkAllRead) // mark ทั้งหมดว่าอ่านแล้ว
 		api.PATCH("/notifications/:id/read", notifH.MarkRead)    // mark รายการเดียวว่าอ่านแล้ว
+		api.POST("/chat/notify", chatNotifH.HandleIncomingMessage) // แจ้งเตือนแชทลูกค้าใหม่
 
 		// การตั้งค่าระบบ (Settings)
 		api.GET("/settings/checkin-mode", settingH.GetCheckInMode)
