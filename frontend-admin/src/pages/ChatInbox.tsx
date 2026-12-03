@@ -2078,6 +2078,12 @@ export default function ChatInbox() {
                   : isIg
                   ? 'Instagram Direct'
                   : 'Facebook Messenger';
+                const rowStageColor = conv.metadata?.lead_tag
+                  ? LEAD_STAGE_TAGS.find((t) => t.value === conv.metadata?.lead_tag)?.color
+                  : conv.metadata?.customer_type_tag
+                  ? CUSTOMER_TYPE_COLORS[conv.metadata.customer_type_tag]
+                  : undefined;
+
                 return (
                   <div
                     key={conv.id}
@@ -2086,8 +2092,16 @@ export default function ChatInbox() {
                       padding: '12px',
                       borderBottom: '1px solid var(--border)',
                       cursor: 'pointer',
-                      background: isSelected ? 'var(--surface)' : 'transparent',
-                      borderLeft: isSelected ? '3px solid var(--blue)' : '3px solid transparent',
+                      background: rowStageColor
+                        ? `${rowStageColor}${isSelected ? '24' : '12'}`
+                        : isSelected
+                        ? 'var(--surface)'
+                        : 'transparent',
+                      borderLeft: rowStageColor
+                        ? `3px solid ${rowStageColor}`
+                        : isSelected
+                        ? '3px solid var(--blue)'
+                        : '3px solid transparent',
                       transition: 'background 0.15s ease',
                       display: 'flex',
                       gap: '10px',
