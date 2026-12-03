@@ -463,6 +463,7 @@ export interface AgentWeightConfig {
 
 export interface ChatSystemConfig {
   reply_policy: 'everyone' | 'assigned_only';
+  visibility_policy?: 'all' | 'mine_and_unassigned' | 'mine_only';
   auto_assign_first_responder: boolean;
   auto_routing_enabled: boolean;
   routing_target_mode?: 'agents' | 'groups';

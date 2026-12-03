@@ -919,6 +919,7 @@ export async function autoAssignConversations(
 // 6. Chat System Configuration & Policy
 export const DEFAULT_CHAT_SYSTEM_CONFIG: ChatSystemConfig = {
   reply_policy: 'everyone',
+  visibility_policy: 'all',
   auto_assign_first_responder: true,
   auto_routing_enabled: true,
   routing_target_mode: 'agents',

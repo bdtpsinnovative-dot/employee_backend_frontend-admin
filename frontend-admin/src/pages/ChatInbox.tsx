@@ -281,11 +281,6 @@ export default function ChatInbox() {
       return true;
     }
   });
-  const [editingTagGroup, setEditingTagGroup] = useState<'lead' | 'customer' | null>(null);
-
-  useEffect(() => {
-    setEditingTagGroup(null);
-  }, [selectedConv?.id]);
   useEffect(() => {
     try {
       localStorage.setItem('chat_inbox_sound_enabled', String(soundEnabled));
@@ -404,33 +399,77 @@ export default function ChatInbox() {
     let isMounted = true;
     async function initSystemData() {
       try {
-        const [meRes, usersRes, groupsRes, careGroupsRes, accessRes, configRes] = await Promise.all([
+        const [meRes, usersRes, groupsRes, careGroupsRes, accessRes, configRes, authRes] = await Promise.all([
           fetchMe().catch(() => null),
           fetchUsers().catch(() => []),
           fetchChatRoutingGroups().catch(() => []),
           fetchChatCareGroups().catch(() => []),
           fetchChatAccessUsers().catch(() => []),
           fetchChatSystemConfig().catch(() => DEFAULT_CHAT_SYSTEM_CONFIG),
+          supabase.auth.getUser().catch(() => ({ data: { user: null } })),
         ]);
 
         if (!isMounted) return;
-        let resolvedMe = meRes;
-        if (!resolvedMe) {
+
+        let resolvedUsers = Array.isArray(usersRes) ? usersRes : [];
+        if (resolvedUsers.length === 0) {
           try {
-            const { data } = await supabase.auth.getUser();
-            if (data?.user && usersRes) {
-              resolvedMe = usersRes.find((u) => u.auth_id === data.user.id || u.id === data.user.id || (data.user.email && u.email?.toLowerCase() === data.user.email.toLowerCase())) || null;
+            const { data: sbUsers } = await supabase
+              .from('users')
+              .select('id,auth_id,email,first_name,last_name,nickname,role,status,avatar_url,position,team');
+            if (Array.isArray(sbUsers) && sbUsers.length > 0) {
+              resolvedUsers = sbUsers as User[];
             }
           } catch {}
         }
-        if (resolvedMe) setCurrentUser(resolvedMe);
-        if (usersRes) setUsers(usersRes);
+
+        const authUser = authRes?.data?.user || null;
+        const authMatchedUser = authUser
+          ? resolvedUsers.find(
+              (u) =>
+                u.auth_id === authUser.id ||
+                u.id === authUser.id ||
+                (authUser.email && u.email?.toLowerCase() === authUser.email.toLowerCase())
+            ) || null
+          : null;
+
+        let resolvedMe = meRes || authMatchedUser;
+        if (!resolvedMe && authUser) {
+          try {
+            const { data: sbMe } = await supabase
+              .from('users')
+              .select('id,auth_id,email,first_name,last_name,nickname,role,status,avatar_url,position,team')
+              .or(`auth_id.eq.${authUser.id},id.eq.${authUser.id}${authUser.email ? `,email.ilike.${authUser.email}` : ''}`)
+              .limit(1)
+              .maybeSingle();
+            if (sbMe) resolvedMe = sbMe as User;
+          } catch {}
+        }
+
+        // If backend /api/users/me returned a different user ID than Supabase public.users (e.g. stale/different DB row with same email),
+        // prefer the Supabase user row when checking/applying chat access so whitelist & assignment IDs stay consistent.
+        const emailMatchedUser =
+          resolvedMe?.email && resolvedUsers.length > 0
+            ? resolvedUsers.find((u) => u.email?.toLowerCase() === resolvedMe!.email!.toLowerCase()) || null
+            : null;
+
+        const effectiveMe =
+          resolvedMe &&
+          !hasChatAccess(resolvedMe, accessRes || [], groupsRes || []) &&
+          (authMatchedUser || emailMatchedUser) &&
+          hasChatAccess(authMatchedUser || emailMatchedUser, accessRes || [], groupsRes || [])
+            ? (authMatchedUser || emailMatchedUser)
+            : resolvedMe;
+
+        if (!isMounted) return;
+        if (effectiveMe) setCurrentUser(effectiveMe);
+        if (resolvedUsers.length > 0) setUsers(resolvedUsers);
         if (groupsRes) setRoutingGroups(groupsRes);
         if (careGroupsRes) setCareGroups(careGroupsRes);
         if (accessRes) setAccessUsers(accessRes);
         if (configRes) setSystemConfig(configRes);
 
-        const allowed = hasChatAccess(resolvedMe, accessRes || [], groupsRes || []);
+        const allowed = hasChatAccess(effectiveMe, accessRes || [], groupsRes || []);
         setIsAllowed(allowed);
         setAccessChecked(true);
       } catch (e) {
@@ -773,7 +812,6 @@ export default function ChatInbox() {
       metadata: nextMeta,
     };
     applyUpdatedConversation(optimisticConv);
-    setEditingTagGroup(null);
 
     try {
       const { error } = await supabase
@@ -1353,7 +1391,36 @@ export default function ChatInbox() {
       (careGroups.some((g) => g.id === c.metadata?.assigned_group_id && g.agent_ids.includes(currentUser?.id || '')) ||
         routingGroups.some((g) => g.id === c.metadata?.assigned_group_id && g.agent_ids.includes(currentUser?.id || ''))));
 
-  const filteredConversations = conversations.filter((c) => {
+  const isConversationUnassigned = (c: (typeof conversations)[number]) =>
+    !c.assigned_to &&
+    !c.metadata?.assigned_group_id &&
+    !(Array.isArray(c.metadata?.assigned_agent_ids) && c.metadata.assigned_agent_ids.length > 0);
+
+  const effectiveVisibilityPolicy =
+    !currentUser || currentUser.role === 'admin'
+      ? 'all'
+      : systemConfig.visibility_policy || 'all';
+
+  const effectiveBrandFilter =
+    myAllowedBrands && myAllowedBrands.length > 0 && brandFilter !== 'all' && !isBrandAllowed(myAllowedBrands, brandFilter)
+      ? 'all'
+      : brandFilter;
+
+  const canSeeConversation = (c: (typeof conversations)[number]) => {
+    const isMine = isConversationMine(c);
+    if (myAllowedBrands && myAllowedBrands.length > 0 && !isMine && !isBrandAllowed(myAllowedBrands, c.brand)) {
+      return false;
+    }
+    if (effectiveVisibilityPolicy === 'mine_only') return isMine;
+    if (effectiveVisibilityPolicy === 'mine_and_unassigned') {
+      return isMine || isConversationUnassigned(c);
+    }
+    return true;
+  };
+
+  const visibleConversations = conversations.filter(canSeeConversation);
+
+  const filteredConversations = visibleConversations.filter((c) => {
     const matchesSearch =
       c.customer_name.toLowerCase().includes(search.toLowerCase()) ||
       (c.last_message && c.last_message.toLowerCase().includes(search.toLowerCase()));
@@ -1366,27 +1433,27 @@ export default function ChatInbox() {
         ? (c.unread_count || 0) > 0
         : c.status === statusFilter;
     const matchesBrand =
-      brandFilter === 'all' ||
-      (c.brand || 'terrahome').toLowerCase() === brandFilter.toLowerCase();
+      effectiveBrandFilter === 'all' ||
+      (c.brand || 'terrahome').toLowerCase() === effectiveBrandFilter.toLowerCase();
 
     const isMine = isConversationMine(c);
-    if (myAllowedBrands && myAllowedBrands.length > 0 && !isMine && !isBrandAllowed(myAllowedBrands, c.brand)) {
-      return false;
-    }
+
+    const effectiveAssignFilter =
+      effectiveVisibilityPolicy === 'mine_only' ? 'mine' : assignFilter;
 
     const matchesAssign =
-      assignFilter === 'all'
+      effectiveAssignFilter === 'all'
         ? true
-        : assignFilter === 'mine'
+        : effectiveAssignFilter === 'mine'
         ? isMine
-        : !c.assigned_to && !c.metadata?.assigned_group_id;
+        : isConversationUnassigned(c);
 
     return matchesSearch && matchesPlatform && matchesStatus && matchesBrand && matchesAssign;
   });
 
-  const activeUnreadTotal = conversations.reduce((acc, c) => acc + (c.unread_count || 0), 0);
-  const myChatsCount = conversations.filter((c) => isConversationMine(c)).length;
-  const unassignedChatsCount = conversations.filter((c) => !c.assigned_to && !c.metadata?.assigned_group_id).length;
+  const activeUnreadTotal = visibleConversations.reduce((acc, c) => acc + (c.unread_count || 0), 0);
+  const myChatsCount = visibleConversations.filter((c) => isConversationMine(c)).length;
+  const unassignedChatsCount = visibleConversations.filter((c) => isConversationUnassigned(c)).length;
 
   if (accessChecked && !isAllowed) {
     return (
@@ -1610,12 +1677,16 @@ export default function ChatInbox() {
                 gap: '2px',
               }}
             >
-              {[
-                { key: 'all', label: 'ทั้งหมด', count: conversations.length, icon: null },
-                { key: 'mine', label: 'ของฉัน', count: myChatsCount, icon: <UserCheck size={12} /> },
-                { key: 'unassigned', label: 'รอจ่ายงาน', count: unassignedChatsCount, icon: <AlertCircle size={12} /> },
-              ].map((tab) => {
-                const isActive = assignFilter === tab.key;
+              {(effectiveVisibilityPolicy === 'mine_only'
+                ? [{ key: 'mine', label: 'ของฉัน', count: myChatsCount, icon: <UserCheck size={12} /> }]
+                : [
+                    { key: 'all', label: 'ทั้งหมด', count: visibleConversations.length, icon: null },
+                    { key: 'mine', label: 'ของฉัน', count: myChatsCount, icon: <UserCheck size={12} /> },
+                    { key: 'unassigned', label: 'รอจ่ายงาน', count: unassignedChatsCount, icon: <AlertCircle size={12} /> },
+                  ]
+              ).map((tab) => {
+                const isActive =
+                  effectiveVisibilityPolicy === 'mine_only' ? tab.key === 'mine' : assignFilter === tab.key;
                 return (
                   <button
                     key={tab.key}
@@ -1912,11 +1983,11 @@ export default function ChatInbox() {
                 style={{
                   padding: '2px 8px',
                   fontSize: '0.66rem',
-                  fontWeight: brandFilter === 'all' ? 700 : 500,
+                  fontWeight: effectiveBrandFilter === 'all' ? 700 : 500,
                   borderRadius: '12px',
-                  border: brandFilter === 'all' ? '1px solid var(--border-strong)' : '1px solid var(--border)',
-                  background: brandFilter === 'all' ? 'var(--border-strong)' : 'var(--surface)',
-                  color: brandFilter === 'all' ? '#fff' : 'var(--text-secondary)',
+                  border: effectiveBrandFilter === 'all' ? '1px solid var(--border-strong)' : '1px solid var(--border)',
+                  background: effectiveBrandFilter === 'all' ? 'var(--border-strong)' : 'var(--surface)',
+                  color: effectiveBrandFilter === 'all' ? '#fff' : 'var(--text-secondary)',
                   cursor: isBrandDragging ? 'grabbing' : 'pointer',
                   flexShrink: 0,
                   transition: 'all 0.15s ease',
@@ -1926,8 +1997,10 @@ export default function ChatInbox() {
                 All
               </button>
 
-              {Array.from(new Map(channels.map((ch) => [ch.brand_slug.toLowerCase(), ch])).values()).map((ch) => {
-                const isActive = brandFilter.toLowerCase() === ch.brand_slug.toLowerCase();
+              {Array.from(new Map(channels.map((ch) => [ch.brand_slug.toLowerCase(), ch])).values())
+                .filter((ch) => !myAllowedBrands || myAllowedBrands.length === 0 || isBrandAllowed(myAllowedBrands, ch.brand_slug))
+                .map((ch) => {
+                const isActive = effectiveBrandFilter.toLowerCase() === ch.brand_slug.toLowerCase();
                 const bInfo = getBrandDisplay(ch.brand_slug, channels);
                 return (
                   <button
@@ -3479,15 +3552,11 @@ export default function ChatInbox() {
               <div ref={messagesEndRef} />
             </div>
 
-            {/* Single Compact Bar: Quick Replies + Lead/Customer Tags */}
+            {/* Single Compact Bar: Quick Replies + Expanded Lead Stage & Customer Type Tags */}
             {(() => {
               const selectedLeadTag = selectedConv?.metadata?.lead_tag as string | null | undefined;
               const selectedCustomerType = selectedConv?.metadata?.customer_type_tag as string | null | undefined;
               const prediction = predictCustomerTypeFromMessages(messages);
-
-              const isLeadCollapsed = Boolean(selectedLeadTag) && editingTagGroup !== 'lead';
-              const isCustomerCollapsed = Boolean(selectedCustomerType) && editingTagGroup !== 'customer';
-              const showStep2 = Boolean(selectedLeadTag || selectedCustomerType || prediction || editingTagGroup === 'customer');
 
               return (
                 <div
@@ -3527,180 +3596,71 @@ export default function ChatInbox() {
 
                   <span style={{ width: '1px', height: '16px', background: 'var(--border)', margin: '0 2px', flexShrink: 0 }} />
 
-                  {/* Step 1: Lead Stage */}
-                  {isLeadCollapsed && selectedLeadTag ? (
-                    <button
-                      type="button"
-                      onClick={() => setEditingTagGroup('lead')}
-                      title="คลิกเพื่อแก้ไขสถานะ"
-                      style={{
-                        padding: '2px 10px',
-                        borderRadius: '14px',
-                        fontSize: '0.72rem',
-                        fontWeight: 600,
-                        background: 'var(--surface-muted)',
-                        border: '1px solid var(--border)',
-                        color: 'var(--text-primary)',
-                        cursor: 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                        flexShrink: 0,
-                      }}
-                    >
-                      <span>{selectedLeadTag}</span>
-                      <ChevronDown size={12} />
-                    </button>
-                  ) : (
-                    <>
-                      {LEAD_STAGE_TAGS.map((tag) => {
-                        const active = selectedLeadTag === tag.value;
-                        return (
-                          <button
-                            key={tag.value}
-                            type="button"
-                            onClick={() => void handleToggleConversationTag('lead_tag', tag.value)}
-                            style={{
-                              padding: '2px 10px',
-                              borderRadius: '14px',
-                              fontSize: '0.72rem',
-                              fontWeight: active ? 700 : 500,
-                              background: 'var(--surface-muted)',
-                              border: `1px solid ${active ? 'var(--text-secondary)' : 'var(--border)'}`,
-                              color: 'var(--text-primary)',
-                              cursor: 'pointer',
-                              transition: 'all 0.15s ease',
-                              flexShrink: 0,
-                            }}
-                          >
-                            {tag.value}
-                          </button>
-                        );
-                      })}
-                      {editingTagGroup === 'lead' && (
-                        <button
-                          type="button"
-                          onClick={() => setEditingTagGroup(null)}
-                          title="ปิด"
-                          style={{
-                            padding: '2px 4px',
-                            borderRadius: '10px',
-                            background: 'transparent',
-                            border: 'none',
-                            color: 'var(--text-secondary)',
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                          }}
-                        >
-                          <X size={12} />
-                        </button>
-                      )}
-                    </>
-                  )}
+                  {/* Lead Stage (Expanded) */}
+                  {LEAD_STAGE_TAGS.map((tag) => {
+                    const active = selectedLeadTag === tag.value;
+                    return (
+                      <button
+                        key={tag.value}
+                        type="button"
+                        onClick={() => void handleToggleConversationTag('lead_tag', tag.value)}
+                        style={{
+                          padding: '2px 10px',
+                          borderRadius: '14px',
+                          fontSize: '0.72rem',
+                          fontWeight: active ? 700 : 500,
+                          background: active ? 'var(--border-strong)' : 'var(--surface-muted)',
+                          border: `1px solid ${active ? 'var(--border-strong)' : 'var(--border)'}`,
+                          color: active ? '#fff' : 'var(--text-primary)',
+                          cursor: 'pointer',
+                          transition: 'all 0.15s ease',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {tag.value}
+                      </button>
+                    );
+                  })}
 
-                  {/* Step 2: Customer Type */}
-                  {showStep2 && (
-                    <>
-                      {isCustomerCollapsed && selectedCustomerType ? (
-                        <button
-                          type="button"
-                          onClick={() => setEditingTagGroup('customer')}
-                          title="คลิกเพื่อแก้ไขประเภทลูกค้า"
-                          style={{
-                            padding: '2px 10px',
-                            borderRadius: '14px',
-                            fontSize: '0.72rem',
-                            fontWeight: 600,
-                            background: 'var(--surface-muted)',
-                            border: '1px solid var(--border)',
-                            color: 'var(--text-primary)',
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            flexShrink: 0,
-                          }}
-                        >
-                          <span>{selectedCustomerType}</span>
-                          <ChevronDown size={12} />
-                        </button>
-                      ) : (
-                        <>
-                          {prediction && !selectedCustomerType && (
-                            <button
-                              type="button"
-                              onClick={() => void handleToggleConversationTag('customer_type_tag', prediction.predicted)}
-                              title={`คำที่พบ: ${prediction.reasons.join(', ')} (ความมั่นใจ ~${prediction.confidencePct}%) — คลิกเพื่อยืนยัน`}
-                              style={{
-                                padding: '2px 10px',
-                                borderRadius: '14px',
-                                fontSize: '0.72rem',
-                                fontWeight: 600,
-                                background: 'var(--surface-muted)',
-                                border: '1px dashed var(--text-secondary)',
-                                color: 'var(--text-primary)',
-                                cursor: 'pointer',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px',
-                                flexShrink: 0,
-                              }}
-                            >
-                              <Sparkles size={11} style={{ color: 'var(--text-secondary)' }} />
-                              <span>{prediction.predicted}</span>
-                            </button>
-                          )}
-                          {CUSTOMER_TYPE_TAGS.map((typeLabel) => {
-                            const active = selectedCustomerType === typeLabel;
-                            const isSuggested = prediction?.predicted === typeLabel && !selectedCustomerType;
-                            return (
-                              <button
-                                key={typeLabel}
-                                type="button"
-                                onClick={() => void handleToggleConversationTag('customer_type_tag', typeLabel)}
-                                style={{
-                                  padding: '2px 10px',
-                                  borderRadius: '14px',
-                                  fontSize: '0.72rem',
-                                  fontWeight: active ? 700 : 500,
-                                  background: 'var(--surface-muted)',
-                                  border: `1px ${isSuggested ? 'dashed' : 'solid'} ${
-                                    active || isSuggested ? 'var(--text-secondary)' : 'var(--border)'
-                                  }`,
-                                  color: 'var(--text-primary)',
-                                  cursor: 'pointer',
-                                  transition: 'all 0.15s ease',
-                                  flexShrink: 0,
-                                }}
-                              >
-                                {typeLabel}
-                              </button>
-                            );
-                          })}
-                          {editingTagGroup === 'customer' && (
-                            <button
-                              type="button"
-                              onClick={() => setEditingTagGroup(null)}
-                              title="ปิด"
-                              style={{
-                                padding: '2px 4px',
-                                borderRadius: '10px',
-                                background: 'transparent',
-                                border: 'none',
-                                color: 'var(--text-secondary)',
-                                cursor: 'pointer',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                              }}
-                            >
-                              <X size={12} />
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </>
-                  )}
+                  <span style={{ width: '1px', height: '16px', background: 'var(--border)', margin: '0 2px', flexShrink: 0 }} />
+
+                  {/* Customer Type (Expanded) */}
+                  {CUSTOMER_TYPE_TAGS.map((typeLabel) => {
+                    const active = selectedCustomerType === typeLabel;
+                    const isSuggested = prediction?.predicted === typeLabel && !selectedCustomerType;
+                    return (
+                      <button
+                        key={typeLabel}
+                        type="button"
+                        onClick={() => void handleToggleConversationTag('customer_type_tag', typeLabel)}
+                        title={
+                          isSuggested && prediction
+                            ? `AI แนะนำจากบทสนทนา (${prediction.reasons.join(', ')}) — คลิกเพื่อเลือก`
+                            : undefined
+                        }
+                        style={{
+                          padding: '2px 10px',
+                          borderRadius: '14px',
+                          fontSize: '0.72rem',
+                          fontWeight: active ? 700 : isSuggested ? 600 : 500,
+                          background: active ? 'var(--border-strong)' : 'var(--surface-muted)',
+                          border: `1px ${isSuggested ? 'dashed' : 'solid'} ${
+                            active ? 'var(--border-strong)' : isSuggested ? 'var(--text-secondary)' : 'var(--border)'
+                          }`,
+                          color: active ? '#fff' : 'var(--text-primary)',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          transition: 'all 0.15s ease',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {isSuggested && <Sparkles size={11} style={{ color: 'var(--text-secondary)' }} />}
+                        <span>{typeLabel}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               );
             })()}

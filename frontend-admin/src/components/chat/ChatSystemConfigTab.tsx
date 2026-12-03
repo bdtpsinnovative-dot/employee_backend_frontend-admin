@@ -561,7 +561,6 @@ export default function ChatSystemConfigTab({ onNavigateToAccess, onNavigateToGr
             <BrandLockSelector
               brands={brandOptions}
               selected={allowedBrands}
-              disabled={isPaused}
               label=""
               onChange={onBrandsChange}
             />
@@ -776,6 +775,57 @@ export default function ChatSystemConfigTab({ onNavigateToAccess, onNavigateToGr
                 >
                   <Lock size={12} />
                   <span>เฉพาะผู้ดูแล</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+              <div>
+                <div className="text-xs font-bold text-slate-800 dark:text-zinc-100">
+                  สิทธิ์การมองเห็นแชท (เซลล์)
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {(config.visibility_policy || 'all') === 'mine_only'
+                    ? 'เซลล์เห็นเฉพาะแชทที่ตัวเองหรือกลุ่มตัวเองดูแล (Admin เห็นทั้งหมด)'
+                    : (config.visibility_policy || 'all') === 'mine_and_unassigned'
+                    ? 'เซลล์เห็นแชทของตัวเอง + แชทที่รอจ่ายงาน (ซ่อนแชทคนอื่น)'
+                    : 'เซลล์เห็นรายชื่อลูกค้าทุกห้องในระบบ'}
+                </div>
+              </div>
+
+              <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-zinc-800 border border-slate-200/70 dark:border-zinc-700 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setConfig((prev) => ({ ...prev, visibility_policy: 'all' }))}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                    (config.visibility_policy || 'all') === 'all'
+                      ? 'bg-white dark:bg-zinc-900 text-blue-600 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
+                  }`}
+                >
+                  เห็นทั้งหมด
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfig((prev) => ({ ...prev, visibility_policy: 'mine_and_unassigned' }))}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                    config.visibility_policy === 'mine_and_unassigned'
+                      ? 'bg-white dark:bg-zinc-900 text-indigo-600 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
+                  }`}
+                >
+                  ของฉัน + รอจ่ายงาน
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfig((prev) => ({ ...prev, visibility_policy: 'mine_only' }))}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                    config.visibility_policy === 'mine_only'
+                      ? 'bg-white dark:bg-zinc-900 text-indigo-600 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
+                  }`}
+                >
+                  เฉพาะของฉัน
                 </button>
               </div>
             </div>
