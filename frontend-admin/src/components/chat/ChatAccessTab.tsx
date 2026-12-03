@@ -11,11 +11,14 @@ import {
   Crown,
 } from 'lucide-react';
 import { fetchUsers } from '../../services/adminApi';
+import { supabase } from '../../lib/supabase';
 import {
   fetchChatAccessUsers,
   saveChatAccessUsers,
+  getChannelBrandOptions,
+  normalizeBrandSlug,
 } from '../../services/chatRoutingService';
-import type { ChatAccessUser, User } from '../../types';
+import type { ChatAccessUser, ChatChannel, User } from '../../types';
 import { avatarUrl } from '../tasks/taskUtils';
 
 function AvatarImg({ url, name, size = 36 }: { url?: string | null; name: string; size?: number }) {
@@ -61,11 +64,13 @@ interface DisplayAccessItem {
   isSuperAdmin: boolean;
   addedAt?: string;
   isEnabled: boolean;
+  adminBrands: string[];
 }
 
 export default function ChatAccessTab() {
   const [accessUsers, setAccessUsers] = useState<ChatAccessUser[]>([]);
   const [users, setUsers] = useState<User[]>([]);
+  const [channels, setChannels] = useState<ChatChannel[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
   const [tableSearch, setTableSearch] = useState('');
@@ -78,12 +83,16 @@ export default function ChatAccessTab() {
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
-      const [accessList, userList] = await Promise.all([
+      const [accessList, userList, channelsRes] = await Promise.all([
         fetchChatAccessUsers(),
         fetchUsers().catch(() => []),
+        supabase.from('chat_channels').select('*').order('created_at', { ascending: true }),
       ]);
       setAccessUsers(accessList);
       setUsers(userList);
+      if (!channelsRes.error && channelsRes.data) {
+        setChannels(channelsRes.data as ChatChannel[]);
+      }
     } catch (err: any) {
       console.error('Failed to load access users:', err);
     } finally {
@@ -109,6 +118,24 @@ export default function ChatAccessTab() {
     if (ok) {
       setAccessUsers(updated);
       showNotification('อัปเดตสถานะสิทธิ์เรียบร้อย');
+    }
+  };
+
+  // Toggle Brand Admin for a specific brand slug
+  const handleToggleAdminBrand = async (userId: string, brandSlug: string) => {
+    const normSlug = normalizeBrandSlug(brandSlug);
+    const updated = accessUsers.map((u) => {
+      if (u.user_id !== userId) return u;
+      const current = Array.isArray(u.admin_brands) ? u.admin_brands.map(normalizeBrandSlug) : [];
+      const next = current.includes(normSlug)
+        ? current.filter((s) => s !== normSlug)
+        : [...current, normSlug];
+      return { ...u, admin_brands: next };
+    });
+    const ok = await saveChatAccessUsers(updated);
+    if (ok) {
+      setAccessUsers(updated);
+      showNotification('บันทึกสิทธิ์แอดมินประจำแบรนด์เรียบร้อย');
     }
   };
 
@@ -191,6 +218,8 @@ export default function ChatAccessTab() {
   // Super Admin items
   const superAdmins = useMemo(() => users.filter((u) => u.role === 'admin'), [users]);
 
+  const brandOptions = useMemo(() => getChannelBrandOptions(channels), [channels]);
+
   const superAdminItems = useMemo<DisplayAccessItem[]>(() => {
     return superAdmins.map((u) => ({
       id: u.id,
@@ -198,6 +227,7 @@ export default function ChatAccessTab() {
       isSuperAdmin: true,
       addedAt: u.created_at,
       isEnabled: true,
+      adminBrands: [],
     }));
   }, [superAdmins]);
 
@@ -214,6 +244,7 @@ export default function ChatAccessTab() {
           isSuperAdmin: false,
           addedAt: item.added_at,
           isEnabled: item.is_enabled,
+          adminBrands: Array.isArray(item.admin_brands) ? item.admin_brands.map(normalizeBrandSlug) : [],
         };
       })
       .filter(Boolean) as DisplayAccessItem[];
@@ -398,6 +429,7 @@ export default function ChatAccessTab() {
                       <th className="py-2 px-3.5">แผนก / ตำแหน่ง</th>
                       <th className="py-2 px-3.5">วันที่เพิ่ม</th>
                       <th className="py-2 px-3.5">สถานะการเข้าใช้งาน</th>
+                      <th className="py-2 px-3.5">แอดมินประจำแบรนด์</th>
                       <th className="py-2 px-3.5 text-right">การจัดการ</th>
                     </tr>
                   </thead>
@@ -503,6 +535,42 @@ export default function ChatAccessTab() {
                                 />
                                 <span>{item.isEnabled ? 'อนุญาตให้เข้าใช้งาน' : 'ระงับสิทธิ์ชั่วคราว'}</span>
                               </button>
+                            )}
+                          </td>
+
+                          {/* Brand Admin Selection */}
+                          <td className="py-2 px-3.5">
+                            {item.isSuperAdmin ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300 border border-purple-200/60 dark:border-purple-800/50">
+                                ทุกแบรนด์
+                              </span>
+                            ) : (
+                              <div className="flex items-center gap-1 flex-wrap">
+                                {brandOptions.map((b) => {
+                                  const isBrandAdmin = item.adminBrands.includes(b.slug);
+                                  return (
+                                    <button
+                                      key={b.slug}
+                                      type="button"
+                                      onClick={() => void handleToggleAdminBrand(item.id, b.slug)}
+                                      title={
+                                        isBrandAdmin
+                                          ? `เป็นแอดมินแบรนด์ ${b.label} (คลิกเพื่อถอด)`
+                                          : `ตั้งเป็นแอดมินแบรนด์ ${b.label}`
+                                      }
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold transition-all cursor-pointer border"
+                                      style={{
+                                        background: isBrandAdmin ? b.bg : 'transparent',
+                                        color: isBrandAdmin ? '#fff' : '#64748B',
+                                        borderColor: isBrandAdmin ? b.bg : '#CBD5E1',
+                                      }}
+                                    >
+                                      {isBrandAdmin && <Check size={10} />}
+                                      <span>{b.shortLabel}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             )}
                           </td>
 

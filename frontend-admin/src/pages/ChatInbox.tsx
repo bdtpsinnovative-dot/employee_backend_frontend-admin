@@ -57,6 +57,8 @@ import {
   getEligibleActiveAgents,
   normalizeBrandSlug,
   isBrandAllowed,
+  getUserAdminBrands,
+  isBrandAdminFor,
   sortSalesFirst,
   DEFAULT_CHAT_SYSTEM_CONFIG,
 } from '../services/chatRoutingService';
@@ -1362,10 +1364,18 @@ export default function ChatInbox() {
   };
 
   // Filter conversations
-  const myAllowedBrands =
+  const myAdminBrands = getUserAdminBrands(currentUser, accessUsers);
+  const isAdminForBrand = (brand?: string | null) => isBrandAdminFor(currentUser, accessUsers, brand);
+
+  const rawAllowedBrands =
     currentUser && currentUser.role !== 'admin'
       ? systemConfig.agent_weights?.[currentUser.id]?.allowed_brands
       : undefined;
+
+  const myAllowedBrands =
+    rawAllowedBrands && rawAllowedBrands.length > 0 && myAdminBrands.length > 0
+      ? Array.from(new Set([...rawAllowedBrands.map(normalizeBrandSlug), ...myAdminBrands]))
+      : rawAllowedBrands;
 
   const renderBrandLockTag = (allowedBrands: string[] | undefined | null, convBrand: string | undefined | null) => {
     const cleaned = (allowedBrands || []).filter((b) => b && b !== 'all');
@@ -1415,6 +1425,7 @@ export default function ChatInbox() {
       : brandFilter;
 
   const canSeeConversation = (c: (typeof conversations)[number]) => {
+    if (isAdminForBrand(c.brand)) return true;
     const isMine = isConversationMine(c);
     if (myAllowedBrands && myAllowedBrands.length > 0 && !isMine && !isBrandAllowed(myAllowedBrands, c.brand)) {
       return false;
@@ -2693,7 +2704,7 @@ export default function ChatInbox() {
                       {/* Assigned Agent / Group Badge & Dropdown Trigger (Admin Only for Editing) */}
                       <div style={{ position: 'relative' }}>
                         {(() => {
-                          const canManageAssign = currentUser?.role === 'admin';
+                          const canManageAssign = isAdminForBrand(selectedConv.brand);
                           return (
                             <>
                         <button
@@ -3698,7 +3709,7 @@ export default function ChatInbox() {
             {(() => {
               const canReply = (() => {
                 if (!selectedConv) return false;
-                if (currentUser?.role === 'admin') return true;
+                if (isAdminForBrand(selectedConv.brand)) return true;
 
                 const isAssignedExplicitly = isConversationMine(selectedConv);
                 if (
@@ -5101,7 +5112,7 @@ export default function ChatInbox() {
           role: u.role,
         }))}
         currentUserId={currentUser?.id || null}
-        isAdmin={currentUser?.role === 'admin'}
+        isAdmin={isAdminForBrand(selectedConv?.brand)}
         initialMessages={messages}
         initialFocus={qaModalConfig.focus}
         onSaved={(outcomeUpdate) => {

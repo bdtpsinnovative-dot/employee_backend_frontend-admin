@@ -416,6 +416,34 @@ export function hasChatAccess(
   return false;
 }
 
+/** Return normalized brand slugs that the user is configured as Brand Admin for. */
+export function getUserAdminBrands(
+  currentUser: User | null,
+  accessUsers: ChatAccessUser[]
+): string[] {
+  if (!currentUser || currentUser.role === 'admin') return [];
+  const entry = accessUsers.find(
+    (u) =>
+      (u.user_id === currentUser.id || (currentUser.auth_id && u.user_id === currentUser.auth_id)) &&
+      u.is_enabled !== false
+  );
+  if (!entry || !Array.isArray(entry.admin_brands)) return [];
+  return entry.admin_brands.map(normalizeBrandSlug).filter(Boolean);
+}
+
+/** Return true if user is Super Admin or Brand Admin for the specified brand. */
+export function isBrandAdminFor(
+  currentUser: User | null,
+  accessUsers: ChatAccessUser[],
+  brand?: string | null
+): boolean {
+  if (!currentUser) return false;
+  if (currentUser.role === 'admin') return true;
+  const adminBrands = getUserAdminBrands(currentUser, accessUsers);
+  if (adminBrands.length === 0) return false;
+  return adminBrands.includes(normalizeBrandSlug(brand));
+}
+
 /**
  * Sort users cleanly so regular staff/sales appear first and admins are grouped at the bottom.
  */

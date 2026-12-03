@@ -452,6 +452,7 @@ export interface ChatAccessUser {
   user_id: string;
   added_at: string;
   is_enabled: boolean;
+  admin_brands?: string[];
 }
 
 export interface AgentWeightConfig {
