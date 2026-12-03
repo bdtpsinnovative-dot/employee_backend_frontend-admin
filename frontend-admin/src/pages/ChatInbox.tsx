@@ -72,10 +72,10 @@ const QUICK_REPLIES = [
 ];
 
 const LEAD_STAGE_TAGS = [
-  { value: 'Interest', color: 'var(--text-primary)', bg: 'var(--surface-muted)', border: 'var(--border)' },
-  { value: 'Quality', color: 'var(--text-primary)', bg: 'var(--surface-muted)', border: 'var(--border)' },
-  { value: 'Closed', color: 'var(--text-primary)', bg: 'var(--surface-muted)', border: 'var(--border)' },
-  { value: 'Error', color: 'var(--text-primary)', bg: 'var(--surface-muted)', border: 'var(--border)' },
+  { value: 'Interest', color: '#2563EB' },
+  { value: 'Quality', color: '#D97706' },
+  { value: 'Closed', color: '#059669' },
+  { value: 'Error', color: '#DC2626' },
 ] as const;
 
 const CUSTOMER_TYPE_TAGS = [
@@ -85,6 +85,14 @@ const CUSTOMER_TYPE_TAGS = [
   'Turnkey',
   'Constructor',
 ] as const;
+
+const CUSTOMER_TYPE_COLORS: Record<string, string> = {
+  Homeowner: '#4F46E5',
+  'Interior Designer': '#DB2777',
+  Architect: '#0D9488',
+  Turnkey: '#7C3AED',
+  Constructor: '#EA580C',
+};
 
 // 🎨 Multi-Brand Presets & Styling
 const BRAND_PRESETS: Record<string, { label: string; shortLabel: string; bg: string; color: string }> = {
@@ -2398,38 +2406,44 @@ export default function ChatInbox() {
                         })()}
                         {(conv.metadata?.lead_tag || conv.metadata?.customer_type_tag) && (
                           <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', marginTop: '4px' }}>
-                            {conv.metadata?.lead_tag && (
-                              <span
-                                style={{
-                                  fontSize: '0.62rem',
-                                  fontWeight: 600,
-                                  padding: '1px 6px',
-                                  borderRadius: '999px',
-                                  background: 'var(--surface-muted)',
-                                  color: 'var(--text-primary)',
-                                  border: '1px solid var(--border)',
-                                  lineHeight: 1.4,
-                                }}
-                              >
-                                {conv.metadata.lead_tag}
-                              </span>
-                            )}
-                            {conv.metadata?.customer_type_tag && (
-                              <span
-                                style={{
-                                  fontSize: '0.62rem',
-                                  fontWeight: 600,
-                                  padding: '1px 6px',
-                                  borderRadius: '999px',
-                                  background: 'var(--surface-muted)',
-                                  color: 'var(--text-secondary)',
-                                  border: '1px solid var(--border)',
-                                  lineHeight: 1.4,
-                                }}
-                              >
-                                {conv.metadata.customer_type_tag}
-                              </span>
-                            )}
+                            {conv.metadata?.lead_tag && (() => {
+                              const stageColor = LEAD_STAGE_TAGS.find((t) => t.value === conv.metadata?.lead_tag)?.color || '#475569';
+                              return (
+                                <span
+                                  style={{
+                                    fontSize: '0.62rem',
+                                    fontWeight: 700,
+                                    padding: '1px 6px',
+                                    borderRadius: '999px',
+                                    background: `${stageColor}18`,
+                                    color: stageColor,
+                                    border: `1px solid ${stageColor}45`,
+                                    lineHeight: 1.4,
+                                  }}
+                                >
+                                  {conv.metadata.lead_tag}
+                                </span>
+                              );
+                            })()}
+                            {conv.metadata?.customer_type_tag && (() => {
+                              const typeColor = CUSTOMER_TYPE_COLORS[conv.metadata.customer_type_tag] || '#475569';
+                              return (
+                                <span
+                                  style={{
+                                    fontSize: '0.62rem',
+                                    fontWeight: 700,
+                                    padding: '1px 6px',
+                                    borderRadius: '999px',
+                                    background: `${typeColor}16`,
+                                    color: typeColor,
+                                    border: `1px solid ${typeColor}40`,
+                                    lineHeight: 1.4,
+                                  }}
+                                >
+                                  {conv.metadata.customer_type_tag}
+                                </span>
+                              );
+                            })()}
                           </div>
                         )}
                       </div>
@@ -3608,10 +3622,10 @@ export default function ChatInbox() {
                           padding: '2px 10px',
                           borderRadius: '14px',
                           fontSize: '0.72rem',
-                          fontWeight: active ? 700 : 500,
-                          background: active ? 'var(--border-strong)' : 'var(--surface-muted)',
-                          border: `1px solid ${active ? 'var(--border-strong)' : 'var(--border)'}`,
-                          color: active ? '#fff' : 'var(--text-primary)',
+                          fontWeight: active ? 700 : 600,
+                          background: active ? tag.color : `${tag.color}12`,
+                          border: `1px solid ${active ? tag.color : `${tag.color}40`}`,
+                          color: active ? '#fff' : tag.color,
                           cursor: 'pointer',
                           transition: 'all 0.15s ease',
                           flexShrink: 0,
@@ -3628,6 +3642,7 @@ export default function ChatInbox() {
                   {CUSTOMER_TYPE_TAGS.map((typeLabel) => {
                     const active = selectedCustomerType === typeLabel;
                     const isSuggested = prediction?.predicted === typeLabel && !selectedCustomerType;
+                    const typeColor = CUSTOMER_TYPE_COLORS[typeLabel] || '#475569';
                     return (
                       <button
                         key={typeLabel}
@@ -3642,12 +3657,12 @@ export default function ChatInbox() {
                           padding: '2px 10px',
                           borderRadius: '14px',
                           fontSize: '0.72rem',
-                          fontWeight: active ? 700 : isSuggested ? 600 : 500,
-                          background: active ? 'var(--border-strong)' : 'var(--surface-muted)',
+                          fontWeight: active ? 700 : 600,
+                          background: active ? typeColor : `${typeColor}12`,
                           border: `1px ${isSuggested ? 'dashed' : 'solid'} ${
-                            active ? 'var(--border-strong)' : isSuggested ? 'var(--text-secondary)' : 'var(--border)'
+                            active ? typeColor : isSuggested ? typeColor : `${typeColor}40`
                           }`,
-                          color: active ? '#fff' : 'var(--text-primary)',
+                          color: active ? '#fff' : typeColor,
                           cursor: 'pointer',
                           display: 'inline-flex',
                           alignItems: 'center',
@@ -3656,7 +3671,7 @@ export default function ChatInbox() {
                           flexShrink: 0,
                         }}
                       >
-                        {isSuggested && <Sparkles size={11} style={{ color: 'var(--text-secondary)' }} />}
+                        {isSuggested && <Sparkles size={11} style={{ color: typeColor }} />}
                         <span>{typeLabel}</span>
                       </button>
                     );
