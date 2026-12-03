@@ -30,6 +30,7 @@ import {
   getChannelBrandOptions,
   isBrandAllowed,
   normalizeBrandSlug,
+  resetAndRedistributeConversations,
   DEFAULT_CHAT_SYSTEM_CONFIG,
 } from '../../services/chatRoutingService';
 import type { DetectedAutoCareGroup } from '../../services/chatRoutingService';
@@ -375,6 +376,62 @@ export default function ChatSystemConfigTab({ onNavigateToAccess, onNavigateToGr
       setInitialGroupWeightsKey(JSON.stringify(normalizedGroupWeights));
       setWorkload((prev) => ({ ...prev, epochCounts: {}, epochGroupCounts: {} }));
       showNotification('เริ่มนับรอบสัดส่วน % ใหม่เรียบร้อยแล้ว (เคสใหม่จะนับ 0 ใหม่ทั้งหมด)');
+    }
+  };
+
+  const [redistributing, setRedistributing] = useState(false);
+
+  const handleResetAndRedistribute = async () => {
+    const confirmed = window.confirm(
+      'ต้องการถอดผู้ดูแลออกจากแชทที่เปิดอยู่ทั้งหมด แล้วสุ่มจ่ายงานใหม่ตามรายชื่อที่พร้อมรับและแบรนด์ที่ตั้งค่าไว้ใช่ไหม?\n(แบรนด์ที่ยังไม่มีผู้รับจะถูกเว้นว่างไว้)'
+    );
+    if (!confirmed) return;
+
+    const nextEpoch = new Date().toISOString();
+    const normalizedAgentWeights = buildNormalizedWeights(
+      staffWithChatAccess.map((u) => u.id),
+      config.agent_weights
+    );
+    const { syncedCareGroups, normalizedGroupWeights, promotedAutoGroups } =
+      resolvePersistedGroupsAndWeights();
+    const updatedCfg: ChatSystemConfig = {
+      ...config,
+      routing_target_mode: config.routing_target_mode || 'agents',
+      default_fallback_agent_id: null,
+      routing_epoch_at: nextEpoch,
+      agent_weights: normalizedAgentWeights,
+      group_weights: normalizedGroupWeights,
+    };
+
+    try {
+      setRedistributing(true);
+      const [ok] = await Promise.all([
+        saveChatSystemConfig(updatedCfg),
+        promotedAutoGroups.length > 0 ? saveChatCareGroups(syncedCareGroups) : Promise.resolve(true),
+      ]);
+      if (!ok) {
+        showNotification('บันทึกการตั้งค่าไม่สำเร็จ กรุณาลองใหม่');
+        return;
+      }
+
+      const promotedIds = new Set(promotedAutoGroups.map((a) => a.id));
+      setConfig(updatedCfg);
+      setCareGroups(syncedCareGroups);
+      setDetectedAutoGroups((prev) => prev.filter((a) => !promotedIds.has(a.id)));
+      setInitialWeightsKey(JSON.stringify(normalizedAgentWeights));
+      setInitialGroupWeightsKey(JSON.stringify(normalizedGroupWeights));
+
+      const res = await resetAndRedistributeConversations(users, updatedCfg);
+      const refreshedWorkload = await fetchRoutingWorkloadCounts(nextEpoch);
+      setWorkload(refreshedWorkload);
+      showNotification(
+        `ถอดผู้ดูแล ${res.clearedCount} เคส • สุ่มจ่ายใหม่ ${res.assignedCount} เคส • ว่าง ${res.unassignedCount} เคส`
+      );
+    } catch (err) {
+      console.error('handleResetAndRedistribute error:', err);
+      showNotification('เกิดข้อผิดพลาดระหว่างถอดผู้ดูแลและสุ่มจ่ายงานใหม่');
+    } finally {
+      setRedistributing(false);
     }
   };
 
@@ -998,6 +1055,17 @@ export default function ChatSystemConfigTab({ onNavigateToAccess, onNavigateToGr
                 >
                   <RotateCcw size={11} />
                   <span>1:1 เท่ากัน</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleResetAndRedistribute}
+                  disabled={saving || redistributing}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50"
+                  title="ถอดผู้ดูแลออกจากแชทที่เปิดอยู่ทั้งหมด แล้วสุ่มจ่ายงานใหม่ตามสัดส่วนและแบรนด์ที่ตั้งค่าไว้"
+                >
+                  <Dices size={11} />
+                  <span>{redistributing ? 'กำลังสุ่ม...' : 'ถอดผู้ดูแล & สุ่มใหม่'}</span>
                 </button>
               </>
             )}

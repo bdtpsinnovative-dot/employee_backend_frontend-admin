@@ -796,14 +796,19 @@ export function pickAgentFromGroup(
 export async function autoAssignConversations(
   conversations: ChatConversation[],
   groups: ChatRoutingGroup[],
-  users: User[]
+  users: User[],
+  options?: {
+    ignoreWorkingHours?: boolean;
+    ignoreAutoRoutingFlag?: boolean;
+    configOverride?: ChatSystemConfig;
+  }
 ): Promise<{ assignedCount: number; updatedGroups: ChatRoutingGroup[] }> {
-  const systemConfig = await fetchChatSystemConfig();
-  if (!systemConfig.auto_routing_enabled) {
+  const systemConfig = options?.configOverride || (await fetchChatSystemConfig());
+  if (!options?.ignoreAutoRoutingFlag && !systemConfig.auto_routing_enabled) {
     return { assignedCount: 0, updatedGroups: groups };
   }
 
-  if (!isWithinWorkingHours(systemConfig)) {
+  if (!options?.ignoreWorkingHours && !isWithinWorkingHours(systemConfig)) {
     console.log('Outside working hours for auto-routing, skipping.');
     return { assignedCount: 0, updatedGroups: groups };
   }
@@ -914,6 +919,76 @@ export async function autoAssignConversations(
   }
 
   return { assignedCount, updatedGroups: currentGroups };
+}
+
+/**
+ * Unassign all active (non-resolved) conversations and redistribute them using the current routing config.
+ * Conversations whose brand has no eligible active agent/group remain unassigned.
+ */
+export async function resetAndRedistributeConversations(
+  users: User[],
+  configOverride?: ChatSystemConfig
+): Promise<{ clearedCount: number; assignedCount: number; unassignedCount: number }> {
+  const [{ data: activeConvs, error }, groups] = await Promise.all([
+    supabase
+      .from('chat_conversations')
+      .select('id,status,brand,assigned_to,metadata')
+      .neq('status', 'resolved')
+      .order('created_at', { ascending: true }),
+    fetchChatRoutingGroups(),
+  ]);
+
+  if (error) throw error;
+  const rows = (activeConvs || []) as ChatConversation[];
+  if (rows.length === 0) {
+    return { clearedCount: 0, assignedCount: 0, unassignedCount: 0 };
+  }
+
+  const clearedConvs: ChatConversation[] = [];
+  const chunkSize = 25;
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    const batch = rows.slice(i, i + chunkSize);
+    await Promise.all(
+      batch.map(async (conv) => {
+        const nextMeta = { ...(conv.metadata || {}) } as Record<string, unknown>;
+        delete nextMeta.assigned_name;
+        delete nextMeta.assigned_agent_ids;
+        delete nextMeta.assigned_group_id;
+        delete nextMeta.assigned_group_name;
+        delete nextMeta.assigned_at;
+        delete nextMeta.auto_routed;
+
+        const { error: updErr } = await supabase
+          .from('chat_conversations')
+          .update({
+            assigned_to: null,
+            metadata: nextMeta,
+          })
+          .eq('id', conv.id);
+
+        if (updErr) throw updErr;
+
+        clearedConvs.push({
+          ...conv,
+          assigned_to: null,
+          assigned_name: null,
+          metadata: nextMeta,
+        });
+      })
+    );
+  }
+
+  const { assignedCount } = await autoAssignConversations(clearedConvs, groups, users, {
+    ignoreWorkingHours: true,
+    ignoreAutoRoutingFlag: true,
+    configOverride,
+  });
+
+  return {
+    clearedCount: clearedConvs.length,
+    assignedCount,
+    unassignedCount: Math.max(0, clearedConvs.length - assignedCount),
+  };
 }
 
 // 6. Chat System Configuration & Policy
