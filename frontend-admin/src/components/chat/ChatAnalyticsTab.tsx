@@ -43,6 +43,7 @@ import {
 import { avatarUrl } from '../tasks/taskUtils';
 import ChatQAReviewModal, { type QAModalAgentInfo } from './ChatQAReviewModal';
 import ChatAnalyticsCharts from './ChatAnalyticsCharts';
+import { LineIcon, FacebookIcon, InstagramIcon } from '../../pages/ChatSettings';
 import { useQueryParams, useDebouncedUrlSearch } from '../../utils/urlParams';
 import type {
   ChatAgentAnalytics,
@@ -84,6 +85,21 @@ const VALID_CASE_FILTERS: readonly CaseQueueFilter[] = [
   'lost',
   'open',
 ];
+
+const LEAD_STAGE_META = [
+  { key: 'Interest', label: 'Interest', barClass: 'bg-blue-500', pillClass: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800' },
+  { key: 'Quality', label: 'Quality', barClass: 'bg-emerald-500', pillClass: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800' },
+  { key: 'Closed', label: 'Closed', barClass: 'bg-purple-500', pillClass: 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800' },
+  { key: 'Error', label: 'Error', barClass: 'bg-rose-500', pillClass: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800' },
+] as const;
+
+const CUSTOMER_TYPE_LIST = [
+  'Homeowner',
+  'Interior Designer',
+  'Architect',
+  'Turnkey',
+  'Constructor',
+] as const;
 
 export default function ChatAnalyticsTab() {
   const { searchParams, patchParams, getParam, getEnumParam } = useQueryParams();
@@ -140,6 +156,9 @@ export default function ChatAnalyticsTab() {
   const [assigningConvId, setAssigningConvId] = useState<string | null>(null);
   const [bulkAssigning, setBulkAssigning] = useState(false);
   const [assignNotice, setAssignNotice] = useState<string | null>(null);
+  const [leadTagFilter, setLeadTagFilter] = useState<string | null>(null);
+  const [customerTypeFilter, setCustomerTypeFilter] = useState<string | null>(null);
+  const [suggestionFilter, setSuggestionFilter] = useState<'all' | 'matched' | 'mismatched'>('all');
 
   const [selectedConv, setSelectedConv] = useState<ChatConversationAnalyticsItem | null>(null);
   const queueSectionRef = useRef<HTMLDivElement | null>(null);
@@ -288,16 +307,73 @@ export default function ChatAnalyticsTab() {
         if (conv.deal_status !== 'open') return false;
       }
 
+      if (leadTagFilter && conv.lead_tag !== leadTagFilter) return false;
+      if (customerTypeFilter && conv.customer_type_tag !== customerTypeFilter) return false;
+      if (suggestionFilter === 'matched' && conv.ai_suggestion_matched !== true) return false;
+      if (suggestionFilter === 'mismatched' && conv.ai_suggestion_matched !== false) return false;
+
       if (q) {
         const hay = `${conv.customer_name || ''} ${conv.last_message || ''} ${
           conv.deal_pi_no || ''
-        } ${conv.brand || ''} ${conv.team_name || ''}`.toLowerCase();
+        } ${conv.brand || ''} ${conv.team_name || ''} ${conv.lead_tag || ''} ${conv.customer_type_tag || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
 
       return true;
     });
-  }, [analytics, teamFilterId, agentFilterId, caseFilter, searchQuery]);
+  }, [analytics, teamFilterId, agentFilterId, caseFilter, leadTagFilter, customerTypeFilter, suggestionFilter, searchQuery]);
+
+  const tagBreakdown = useMemo(() => {
+    const convs = analytics?.conversations || [];
+    const leadCounts: Record<string, number> = { Interest: 0, Quality: 0, Closed: 0, Error: 0 };
+    const customerCounts: Record<string, number> = {
+      Homeowner: 0,
+      'Interior Designer': 0,
+      Architect: 0,
+      Turnkey: 0,
+      Constructor: 0,
+    };
+    let taggedLeadTotal = 0;
+    let taggedCustomerTotal = 0;
+    let suggestionEvaluated = 0;
+    let suggestionMatched = 0;
+    let suggestionMismatched = 0;
+    let manualWithoutSuggestion = 0;
+
+    for (const c of convs) {
+      if (c.lead_tag && c.lead_tag in leadCounts) {
+        leadCounts[c.lead_tag] += 1;
+        taggedLeadTotal += 1;
+      }
+      if (c.customer_type_tag && c.customer_type_tag in customerCounts) {
+        customerCounts[c.customer_type_tag] += 1;
+        taggedCustomerTotal += 1;
+      }
+      if (typeof c.ai_suggestion_matched === 'boolean') {
+        suggestionEvaluated += 1;
+        if (c.ai_suggestion_matched) suggestionMatched += 1;
+        else suggestionMismatched += 1;
+      } else if (c.customer_type_tag) {
+        manualWithoutSuggestion += 1;
+      }
+    }
+
+    const suggestionAccuracyPct =
+      suggestionEvaluated > 0 ? Math.round((suggestionMatched / suggestionEvaluated) * 100) : null;
+
+    return {
+      totalConvs: convs.length,
+      leadCounts,
+      customerCounts,
+      taggedLeadTotal,
+      taggedCustomerTotal,
+      suggestionEvaluated,
+      suggestionMatched,
+      suggestionMismatched,
+      manualWithoutSuggestion,
+      suggestionAccuracyPct,
+    };
+  }, [analytics?.conversations]);
 
   const roleTeamSummaries = useMemo(
     () => buildRoleTeamSummaries(analytics?.agents || []),
@@ -978,6 +1054,198 @@ export default function ChatAnalyticsTab() {
         </div>
       )}
 
+      {/* Lead Stage & Customer Type Tag Dashboard */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+        {/* Group 1: Lead Stage (Interest / Quality / Closed / Error) */}
+        <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-zinc-800 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-extrabold text-slate-900 dark:text-white">
+                สถานะแชท (Lead Stage)
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                ติดป้ายแล้ว {tagBreakdown.taggedLeadTotal} / {tagBreakdown.totalConvs} แชท (คลิกเพื่อกรองตารางด้านล่าง)
+              </p>
+            </div>
+            {leadTagFilter && (
+              <button
+                type="button"
+                onClick={() => setLeadTagFilter(null)}
+                className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 cursor-pointer"
+              >
+                ล้างตัวกรอง ({leadTagFilter})
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {LEAD_STAGE_META.map((item) => {
+              const count = tagBreakdown.leadCounts[item.key] || 0;
+              const pct =
+                tagBreakdown.taggedLeadTotal > 0
+                  ? Math.round((count / tagBreakdown.taggedLeadTotal) * 100)
+                  : 0;
+              const active = leadTagFilter === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => {
+                    setLeadTagFilter((prev) => (prev === item.key ? null : item.key));
+                    queueSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  className={`text-left rounded-xl border p-2.5 transition-all cursor-pointer ${
+                    active
+                      ? `${item.pillClass} ring-2 ring-offset-1 ring-blue-500/40`
+                      : 'border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/50 hover:border-slate-300 dark:hover:border-zinc-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[11px] font-bold text-slate-700 dark:text-zinc-200">
+                      {item.label}
+                    </span>
+                    <span className="text-[10px] font-semibold text-slate-400">{pct}%</span>
+                  </div>
+                  <div className="mt-1 text-lg font-extrabold text-slate-900 dark:text-white leading-none">
+                    {count.toLocaleString()}
+                  </div>
+                  <div className="mt-2 h-1.5 w-full rounded-full bg-slate-200/80 dark:bg-zinc-800 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${item.barClass}`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Group 2: Customer Type (Homeowner / Interior Designer / Architect / Turnkey / Constructor) */}
+        <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-zinc-800 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-extrabold text-slate-900 dark:text-white">
+                ประเภทลูกค้า (Customer Type)
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                ระบุประเภทแล้ว {tagBreakdown.taggedCustomerTotal} / {tagBreakdown.totalConvs} แชท (คลิกเพื่อกรองตารางด้านล่าง)
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap justify-end">
+              {tagBreakdown.suggestionAccuracyPct !== null && (
+                <span
+                  className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
+                  title="วัดจากเคสที่ระบบขึ้นแนะนำแล้วทีมงานกดเลือกเทียบกับคำแนะนำ"
+                >
+                  ความแม่นยำระบบแนะนำ: {tagBreakdown.suggestionAccuracyPct}% ({tagBreakdown.suggestionMatched}/{tagBreakdown.suggestionEvaluated})
+                </span>
+              )}
+              {customerTypeFilter && (
+                <button
+                  type="button"
+                  onClick={() => setCustomerTypeFilter(null)}
+                  className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 cursor-pointer"
+                >
+                  ล้างตัวกรอง ({customerTypeFilter})
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            {CUSTOMER_TYPE_LIST.map((typeName) => {
+              const count = tagBreakdown.customerCounts[typeName] || 0;
+              const pct =
+                tagBreakdown.taggedCustomerTotal > 0
+                  ? Math.round((count / tagBreakdown.taggedCustomerTotal) * 100)
+                  : 0;
+              const active = customerTypeFilter === typeName;
+              return (
+                <button
+                  key={typeName}
+                  type="button"
+                  onClick={() => {
+                    setCustomerTypeFilter((prev) => (prev === typeName ? null : typeName));
+                    queueSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  className={`text-left rounded-xl border p-2.5 transition-all cursor-pointer ${
+                    active
+                      ? 'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-700 ring-2 ring-offset-1 ring-amber-500/40'
+                      : 'border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/50 hover:border-slate-300 dark:hover:border-zinc-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[11px] font-bold text-slate-700 dark:text-zinc-200 truncate" title={typeName}>
+                      {typeName}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex items-baseline justify-between gap-1">
+                    <span className="text-lg font-extrabold text-slate-900 dark:text-white leading-none">
+                      {count.toLocaleString()}
+                    </span>
+                    <span className="text-[10px] font-semibold text-slate-400">{pct}%</span>
+                  </div>
+                  <div className="mt-2 h-1.5 w-full rounded-full bg-slate-200/80 dark:bg-zinc-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-amber-500"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Auto-Suggest Accuracy Tracker Strip */}
+          <div className="pt-2 border-t border-slate-100 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-bold text-slate-700 dark:text-zinc-200">
+                ความแม่นยำระบบแนะนำ:
+              </span>
+              <span className="px-2 py-0.5 rounded-md font-extrabold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                {tagBreakdown.suggestionAccuracyPct !== null
+                  ? `${tagBreakdown.suggestionAccuracyPct}% (${tagBreakdown.suggestionMatched}/${tagBreakdown.suggestionEvaluated} เคส)`
+                  : 'ยังไม่มีข้อมูล (รอทีมกดใช้งาน)'}
+              </span>
+              {tagBreakdown.manualWithoutSuggestion > 0 && (
+                <span className="text-slate-400 dark:text-zinc-500">
+                  · กดเลือกเองโดยไม่มีคำแนะนำ {tagBreakdown.manualWithoutSuggestion} เคส
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setSuggestionFilter((prev) => (prev === 'matched' ? 'all' : 'matched'));
+                  queueSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                className={`px-2 py-0.5 rounded-lg font-bold border transition-all cursor-pointer ${
+                  suggestionFilter === 'matched'
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-slate-50 dark:bg-zinc-950 text-emerald-700 dark:text-emerald-300 border-slate-200 dark:border-zinc-800 hover:border-emerald-400'
+                }`}
+              >
+                กดตรงคำแนะนำ ({tagBreakdown.suggestionMatched})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSuggestionFilter((prev) => (prev === 'mismatched' ? 'all' : 'mismatched'));
+                  queueSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                className={`px-2 py-0.5 rounded-lg font-bold border transition-all cursor-pointer ${
+                  suggestionFilter === 'mismatched'
+                    ? 'bg-rose-600 text-white border-rose-600'
+                    : 'bg-slate-50 dark:bg-zinc-950 text-rose-600 dark:text-rose-400 border-slate-200 dark:border-zinc-800 hover:border-rose-400'
+                }`}
+              >
+                แก้เป็นอันอื่น ({tagBreakdown.suggestionMismatched})
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       {/* Interactive Donut Proportion & Bar Charts */}
       <ChatAnalyticsCharts
         viewMode={viewMode}
@@ -1302,34 +1570,56 @@ export default function ChatAnalyticsTab() {
                   key={conv.id}
                   className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-zinc-950/40 transition-colors"
                 >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate max-w-[200px]">
+                  <div className="min-w-0 flex-1 flex items-start gap-3">
+                    {/* Customer Avatar + Platform Icon Badge */}
+                    <div className="relative w-9 h-9 shrink-0 mt-0.5">
+                      {conv.customer_avatar ? (
+                        <img
+                          src={conv.customer_avatar}
+                          alt=""
+                          className="w-9 h-9 rounded-full object-cover border border-slate-200 dark:border-zinc-700"
+                        />
+                      ) : (
+                        <div
+                          className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-extrabold ${
+                            conv.platform === 'line'
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : conv.platform === 'instagram'
+                              ? 'bg-pink-100 text-pink-700 dark:bg-pink-950/60 dark:text-pink-300'
+                              : 'bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                          }`}
+                        >
+                          {(conv.customer_name || '?').trim().charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                      <span
+                        title={PLATFORM_LABELS[conv.platform] || conv.platform}
+                        className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 flex items-center justify-center shadow-2xs"
+                      >
+                        {conv.platform === 'line' ? (
+                          <LineIcon size={10} />
+                        ) : conv.platform === 'instagram' ? (
+                          <InstagramIcon size={10} />
+                        ) : (
+                          <FacebookIcon size={10} />
+                        )}
+                      </span>
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate max-w-[220px]">
                         {conv.customer_name || 'ลูกค้าไม่ระบุชื่อ'}
                       </span>
-                      <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-[10px] font-bold text-slate-600 dark:text-zinc-300">
-                        {PLATFORM_LABELS[conv.platform] || conv.platform}
-                      </span>
                       {normalizedBrand && (
-                        <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-[10px] font-bold uppercase text-blue-700 dark:text-blue-300">
+                        <span className="text-[10px] font-bold uppercase text-slate-400 dark:text-zinc-500">
                           {normalizedBrand}
                         </span>
                       )}
-                      {conv.team_id === 'unassigned_pool' ? (
+                      {conv.team_id === 'unassigned_pool' && (
                         <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">
-                          ยังไม่มีทีม / เซลล์
+                          ยังไม่มีคนดูแล
                         </span>
-                      ) : (
-                        conv.team_name && (
-                          <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 text-[10px] font-semibold">
-                            {(() => {
-                              const matched = analytics?.teams.find((t) => t.team_id === conv.team_id);
-                              return matched
-                                ? resolveTeamDisplayName(matched, agentLookup)
-                                : conv.team_name;
-                            })()}
-                          </span>
-                        )
                       )}
                       {(conv.deal_status === 'won' || (conv.won_order_count || 0) > 0) && (
                         <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
@@ -1344,12 +1634,7 @@ export default function ChatAnalyticsTab() {
                       )}
                       {conv.deal_status === 'lost' && (
                         <span className="px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-600 text-[10px] font-bold">
-                          ปิดเคส · ไม่ซื้อ
-                        </span>
-                      )}
-                      {conv.deal_status === 'open' && (
-                        <span className="px-2 py-0.5 rounded-full bg-blue-50/70 text-blue-600 text-[10px] font-semibold">
-                          กำลังดูแล
+                          ไม่ซื้อ
                         </span>
                       )}
                     </div>
@@ -1358,20 +1643,69 @@ export default function ChatAnalyticsTab() {
                       {conv.last_message || '—'}
                     </p>
 
-                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400 dark:text-zinc-500">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-400 dark:text-zinc-500">
                       <span>{conv.msg_count} ข้อความ</span>
+                      <span>·</span>
                       <span>
                         ความไวกลาง:{' '}
                         <strong className="text-slate-600 dark:text-zinc-300">
                           {formatResponseDuration(conv.median_reply_minutes)}
                         </strong>
                       </span>
+                      <span>·</span>
                       <span>
                         ผู้ตอบ:{' '}
                         <strong className="text-slate-600 dark:text-zinc-300">
                           {responderNames.length > 0 ? responderNames.join(', ') : 'ยังไม่มีผู้ตอบ'}
                         </strong>
                       </span>
+                      {conv.lead_tag && (
+                        <>
+                          <span>·</span>
+                          <span className="font-semibold text-slate-600 dark:text-zinc-300">
+                            {conv.lead_tag}
+                          </span>
+                        </>
+                      )}
+                      {conv.customer_type_tag && (
+                        <>
+                          <span>·</span>
+                          <span className="font-semibold text-slate-600 dark:text-zinc-300">
+                            {conv.customer_type_tag}
+                          </span>
+                        </>
+                      )}
+                      {conv.ai_suggestion_matched === true && (
+                        <>
+                          <span>·</span>
+                          <span
+                            className="text-emerald-600 dark:text-emerald-400 font-medium"
+                            title={
+                              conv.ai_suggestion_reasons && conv.ai_suggestion_reasons.length > 0
+                                ? `คำที่พบ: ${conv.ai_suggestion_reasons.join(', ')}`
+                                : undefined
+                            }
+                          >
+                            ✓ ตรงคำแนะนำ
+                          </span>
+                        </>
+                      )}
+                      {conv.ai_suggestion_matched === false && conv.ai_suggested_customer_type && (
+                        <>
+                          <span>·</span>
+                          <span
+                            className="text-rose-500 dark:text-rose-400 font-medium"
+                            title={
+                              conv.ai_suggestion_reasons && conv.ai_suggestion_reasons.length > 0
+                                ? `คำที่พบ: ${conv.ai_suggestion_reasons.join(', ')}`
+                                : undefined
+                            }
+                          >
+                            แนะนำ: {conv.ai_suggested_customer_type}
+                          </span>
+                        </>
+                      )}
+                    </div>
                     </div>
                   </div>
 

@@ -67,6 +67,7 @@ export default function AdminLayout() {
   const isDashboard = location.pathname === '/dashboard' || location.pathname === '/dashboard/';
   // PI Record is a focused read-only workspace, without the HR navigation shell.
   const isPIRecord = location.pathname === '/pi-record' || location.pathname === '/pi-record/';
+  const isChatInbox = location.pathname === '/chat-inbox' || location.pathname === '/chat-inbox/';
   const showAppChrome = !isDashboard && !isPIRecord;
   const isTasksPage = location.pathname === '/tasks'
     || location.pathname === '/tasks/'
@@ -309,7 +310,10 @@ export default function AdminLayout() {
         )}
 
         <div className="flex-1 flex overflow-hidden w-full relative">
-          <div className={`content-area flex-1 overflow-y-auto ${isDashboard || isPIRecord ? 'p-0!' : ''}`}>
+          <div
+            className={`content-area flex-1 ${isChatInbox ? 'p-0! overflow-hidden!' : 'overflow-y-auto'} ${isDashboard || isPIRecord ? 'p-0!' : ''}`}
+            style={isChatInbox ? { padding: 0, overflow: 'hidden' } : undefined}
+          >
             {/* Child Routes Render Here */}
             <Outlet context={{ selectedUser, setSelectedUser, currentUser, currentUserLoaded, notifications, setNotifications }} />
           </div>

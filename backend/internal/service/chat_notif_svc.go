@@ -1,12 +1,17 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/Nattamon123/employee/backend/internal/domain"
 	"github.com/Nattamon123/employee/backend/internal/repository"
@@ -276,5 +281,150 @@ func (s *ChatNotificationService) HandleIncomingMessage(ctx context.Context, inp
 		TargetIDs: finalTargetIDs,
 		SentCount: sentCount,
 		Message:   fmt.Sprintf("Dispatched to %d targets (%s)", len(finalTargetIDs), mode),
+	}, nil
+}
+
+type ChatSendOutboundInput struct {
+	ConversationID string `json:"conversation_id"`
+	Content        string `json:"content"`
+}
+
+type ChatSendOutboundOutput struct {
+	Success  bool   `json:"success"`
+	Platform string `json:"platform"`
+	Brand    string `json:"brand"`
+	Message  string `json:"message"`
+}
+
+// SendOutboundMessage ส่งข้อความตอบกลับลูกค้าไปยัง LINE หรือ Facebook/Instagram โดยตรงผ่าน chat_channels
+func (s *ChatNotificationService) SendOutboundMessage(ctx context.Context, input ChatSendOutboundInput) (*ChatSendOutboundOutput, error) {
+	convUUID, err := uuid.Parse(strings.TrimSpace(input.ConversationID))
+	if err != nil {
+		return nil, fmt.Errorf("invalid conversation_id: %w", err)
+	}
+
+	content := strings.TrimSpace(input.Content)
+	if content == "" {
+		return nil, fmt.Errorf("content is required")
+	}
+
+	var platform, platformUserID, brand string
+	err = s.db.QueryRowContext(ctx, `
+		SELECT LOWER(platform), platform_user_id, LOWER(COALESCE(brand, 'terrahome'))
+		FROM chat_conversations
+		WHERE id = $1
+	`, convUUID).Scan(&platform, &platformUserID, &brand)
+	if err == sql.ErrNoRows {
+		return nil, fmt.Errorf("conversation not found")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query conversation: %w", err)
+	}
+
+	if strings.TrimSpace(platformUserID) == "" {
+		return nil, fmt.Errorf("conversation has no platform_user_id")
+	}
+
+	var channelID, accessToken string
+	err = s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(channel_id, ''), COALESCE(channel_access_token, '')
+		FROM chat_channels
+		WHERE LOWER(platform) = $1 AND LOWER(brand_slug) = $2
+		ORDER BY is_active DESC, updated_at DESC
+		LIMIT 1
+	`, platform, brand).Scan(&channelID, &accessToken)
+	if err == sql.ErrNoRows {
+		return nil, fmt.Errorf("ไม่พบการตั้งค่า Channel สำหรับ %s (%s) ใน chat_channels", platform, brand)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query chat_channels: %w", err)
+	}
+
+	accessToken = strings.TrimSpace(accessToken)
+	if accessToken == "" {
+		return nil, fmt.Errorf("ยังไม่ได้ตั้งค่า Channel Access Token สำหรับ %s (%s)", platform, brand)
+	}
+
+	var endpoint string
+	var payloadBytes []byte
+	var authHeader string
+
+	switch platform {
+	case "line":
+		endpoint = "https://api.line.me/v2/bot/message/push"
+		authHeader = "Bearer " + accessToken
+		payloadBytes, _ = json.Marshal(map[string]interface{}{
+			"to": platformUserID,
+			"messages": []map[string]string{
+				{
+					"type": "text",
+					"text": content,
+				},
+			},
+		})
+	case "facebook", "instagram":
+		endpoint = "https://graph.facebook.com/v21.0/me/messages?access_token=" + url.QueryEscape(accessToken)
+		payloadBytes, _ = json.Marshal(map[string]interface{}{
+			"recipient": map[string]string{
+				"id": platformUserID,
+			},
+			"message": map[string]string{
+				"text": content,
+			},
+			"messaging_type": "RESPONSE",
+		})
+	default:
+		return nil, fmt.Errorf("unsupported platform: %s", platform)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payloadBytes))
+	if err != nil {
+		return nil, fmt.Errorf("failed to build outbound request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if authHeader != "" {
+		req.Header.Set("Authorization", authHeader)
+	}
+
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("ส่งข้อความไปยัง %s ไม่สำเร็จ: %w", platform, err)
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		log.Printf("[ChatSendOutbound] %s (%s) HTTP %d: %s", platform, brand, resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("%s API error (HTTP %d): %s", strings.ToUpper(platform), resp.StatusCode, string(respBody))
+	}
+
+	log.Printf("[ChatSendOutbound] Sent via %s (%s) to %s (channel=%s)", platform, brand, platformUserID, channelID)
+
+	// Best-effort: for Facebook, pass thread control to Meta Page Inbox (263902037430900)
+	// so Meta Business Suite stays synced when Handover Protocol is enabled.
+	if platform == "facebook" {
+		passEndpoint := "https://graph.facebook.com/v21.0/me/pass_thread_control?access_token=" + url.QueryEscape(accessToken)
+		passPayload, _ := json.Marshal(map[string]interface{}{
+			"recipient":     map[string]string{"id": platformUserID},
+			"target_app_id": "263902037430900",
+		})
+		if passReq, passErr := http.NewRequestWithContext(ctx, http.MethodPost, passEndpoint, bytes.NewReader(passPayload)); passErr == nil {
+			passReq.Header.Set("Content-Type", "application/json")
+			if passResp, doErr := client.Do(passReq); doErr == nil {
+				passBody, _ := io.ReadAll(io.LimitReader(passResp.Body, 1024))
+				passResp.Body.Close()
+				if passResp.StatusCode < 200 || passResp.StatusCode >= 300 {
+					log.Printf("[ChatSendOutbound] pass_thread_control skipped/failed (%d): %s", passResp.StatusCode, string(passBody))
+				}
+			}
+		}
+	}
+
+	return &ChatSendOutboundOutput{
+		Success:  true,
+		Platform: platform,
+		Brand:    brand,
+		Message:  "sent",
 	}, nil
 }

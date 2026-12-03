@@ -564,17 +564,12 @@ export default function ChatQAReviewModal({
           {/* Right Column: Deal Outcome + Manual QA Scoring */}
           <div className="lg:col-span-6 overflow-y-auto p-5 space-y-5">
             {/* Section 1: Sales Outcome Tagging */}
-            <section className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-950/40 p-4 space-y-3.5">
+            <section className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-950/40 p-3.5 space-y-3">
               <div className="flex items-center justify-between">
-                <div>
-                  <h4 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                    <Receipt size={14} className="text-emerald-600" />
-                    สถานะเคส & ผลปิดการขาย (Sales Outcome)
-                  </h4>
-                  <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
-                    แยกผลปิดการขายออกจากคะแนนคุณภาพการพูดคุยอย่างชัดเจน
-                  </p>
-                </div>
+                <h4 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Receipt size={14} className="text-emerald-600" />
+                  ผลปิดการขาย
+                </h4>
                 {outcomeSavedTick && (
                   <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600">
                     <Check size={13} /> บันทึกแล้ว
@@ -585,48 +580,45 @@ export default function ChatQAReviewModal({
               <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
-                  onClick={() => setDealStatus('won')}
-                  className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
-                    dealStatus === 'won'
-                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                      : 'bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:border-emerald-400'
+                  onClick={() => setDealStatus('open')}
+                  className={`flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
+                    dealStatus === 'open'
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:border-blue-400'
                   }`}
                 >
-                  <Trophy size={14} />
-                  <span>ปิดการขายได้</span>
+                  <RotateCcw size={13} />
+                  <span>กำลังดูแล</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setDealStatus('lost')}
-                  className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
+                  className={`flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
                     dealStatus === 'lost'
-                      ? 'bg-slate-800 text-white border-slate-800 dark:bg-zinc-700 shadow-xs'
+                      ? 'bg-slate-800 text-white border-slate-800 dark:bg-zinc-700'
                       : 'bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:border-slate-400'
                   }`}
                 >
-                  <XCircle size={14} />
-                  <span>ปิดเคส · ไม่ซื้อ</span>
+                  <XCircle size={13} />
+                  <span>ไม่ซื้อ</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDealStatus('open')}
-                  className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
-                    dealStatus === 'open'
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                      : 'bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:border-blue-400'
+                  onClick={() => setDealStatus('won')}
+                  className={`flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
+                    dealStatus === 'won'
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:border-emerald-400'
                   }`}
                 >
-                  <RotateCcw size={14} />
-                  <span>กำลังดูแล</span>
+                  <Trophy size={13} />
+                  <span>ปิดการขายได้</span>
                 </button>
               </div>
 
               {dealStatus === 'won' && (
-                <div className="space-y-2.5 pt-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">
-                      ประเภทออเดอร์:
-                    </span>
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => setIsRepeatPurchase(false)}
@@ -636,7 +628,7 @@ export default function ChatQAReviewModal({
                           : 'bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 border-slate-200 dark:border-zinc-700'
                       }`}
                     >
-                      ซื้อครั้งแรก (New)
+                      ซื้อครั้งแรก
                     </button>
                     <button
                       type="button"
@@ -648,14 +640,14 @@ export default function ChatQAReviewModal({
                       }`}
                     >
                       <Repeat size={12} />
-                      ลูกค้าซื้อซ้ำ (Repeat)
+                      ซื้อซ้ำ
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-zinc-400 mb-1">
-                        ยอดขายบิลนี้ (บาท · ไม่บังคับ)
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-zinc-400 mb-1">
+                        ยอดขาย (บาท)
                       </label>
                       <input
                         type="number"
@@ -664,19 +656,19 @@ export default function ChatQAReviewModal({
                         value={dealAmount}
                         onChange={(e) => setDealAmount(e.target.value)}
                         placeholder="เช่น 45000"
-                        className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                        className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-zinc-400 mb-1">
-                        เลขที่ PI / อ้างอิงบิล
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-zinc-400 mb-1">
+                        เลขที่ PI
                       </label>
                       <input
                         type="text"
                         value={dealPiNo}
                         onChange={(e) => setDealPiNo(e.target.value)}
                         placeholder="เช่น PI-2026-0042"
-                        className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                        className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
                       />
                     </div>
                   </div>
@@ -684,10 +676,10 @@ export default function ChatQAReviewModal({
               )}
 
               {dealStatus !== 'open' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-zinc-400 mb-1">
-                      ผู้ปิดเคส / ผู้ได้เครดิตดีล
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-zinc-400 mb-1">
+                      ผู้ปิดเคส
                     </label>
                     <select
                       value={closedBy}
@@ -697,23 +689,23 @@ export default function ChatQAReviewModal({
                       <option value="">-- เลือกผู้ปิดเคส --</option>
                       {sortedAllAgents.map((a) => (
                         <option key={a.id} value={a.id}>
-                          {getAgentDisplayName(a)} {a.role === 'admin' ? '[Admin]' : ''}
+                          {getAgentDisplayName(a)}
                         </option>
                       ))}
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-zinc-400 mb-1">
-                      หมายเหตุผลเคส
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-zinc-400 mb-1">
+                      หมายเหตุ
                     </label>
                     <input
                       type="text"
                       value={dealNote}
                       onChange={(e) => setDealNote(e.target.value)}
                       placeholder={
-                        dealStatus === 'won' ? 'เช่น สั่งหินอ่อน + ติดตั้ง' : 'เช่น ลูกค้ารอเปรียบเทียบราคา'
+                        dealStatus === 'won' ? 'เช่น สั่งหินอ่อน + ติดตั้ง' : 'เช่น รอเปรียบเทียบราคา'
                       }
-                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-900 dark:text-white focus:outline-none focus:border-slate-500"
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-900 dark:text-white focus:outline-none focus:border-slate-500"
                     />
                   </div>
                 </div>

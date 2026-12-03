@@ -347,7 +347,7 @@ export default function Sidebar({ isOpen, onClose, currentUser, tasksSearch = ''
       </div>
 
       {/* 2. Nav Icons (Centered on exact same axis at 34px, labels expand on hover) */}
-      <nav className="flex-1 flex flex-col gap-1.5 w-full px-3 overflow-y-auto no-scrollbar">
+      <nav className="flex-1 flex flex-col gap-1.5 w-full px-3 overflow-y-auto overflow-x-hidden no-scrollbar">
         {navItems
           .filter((item: any) => (item.visible !== undefined ? item.visible : (!item.adminOnly || isAdmin)))
           .map((item) => {

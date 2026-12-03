@@ -80,3 +80,27 @@ func (h *ChatNotificationHandler) HandleIncomingMessage(c *gin.Context) {
 		"message":    res.Message,
 	})
 }
+
+// HandleSendOutbound POST /api/chat/send
+// ส่งข้อความตอบกลับลูกค้าไปยัง LINE / Facebook / Instagram โดยตรงจาก backend
+func (h *ChatNotificationHandler) HandleSendOutbound(c *gin.Context) {
+	var input service.ChatSendOutboundInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "Invalid JSON payload: " + err.Error()})
+		return
+	}
+
+	res, err := h.svc.SendOutboundMessage(c.Request.Context(), input)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{
+			"ok":    false,
+			"error": err.Error(),
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"ok":   true,
+		"data": res,
+	})
+}

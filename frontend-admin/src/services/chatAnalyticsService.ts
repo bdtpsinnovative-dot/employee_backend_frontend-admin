@@ -86,13 +86,51 @@ export async function fetchChatResponseAnalytics(params?: {
   const normalizedBrand =
     params?.brand && params.brand !== 'all' ? normalizeBrandSlug(params.brand) || 'all' : 'all';
 
-  const { data, error } = await supabase.rpc('get_chat_response_analytics', {
-    p_from: params?.from ?? null,
-    p_to: params?.to ?? null,
-    p_brand: normalizedBrand,
-  });
+  const [{ data, error }, tagRowsRes] = await Promise.all([
+    supabase.rpc('get_chat_response_analytics', {
+      p_from: params?.from ?? null,
+      p_to: params?.to ?? null,
+      p_brand: normalizedBrand,
+    }),
+    supabase
+      .from('chat_conversations')
+      .select('id, metadata')
+      .or('metadata->>lead_tag.not.is.null,metadata->>customer_type_tag.not.is.null'),
+  ]);
 
   if (error) throw error;
+
+  const tagMap = new Map<
+    string,
+    {
+      lead_tag: string | null;
+      customer_type_tag: string | null;
+      ai_suggested_customer_type: string | null;
+      ai_suggestion_matched: boolean | null;
+      ai_suggestion_reasons: string[];
+    }
+  >();
+  if (!tagRowsRes.error && Array.isArray(tagRowsRes.data)) {
+    for (const row of tagRowsRes.data as Array<{ id: string; metadata?: Record<string, any> | null }>) {
+      const meta = row.metadata || {};
+      tagMap.set(row.id, {
+        lead_tag: typeof meta.lead_tag === 'string' && meta.lead_tag ? meta.lead_tag : null,
+        customer_type_tag:
+          typeof meta.customer_type_tag === 'string' && meta.customer_type_tag
+            ? meta.customer_type_tag
+            : null,
+        ai_suggested_customer_type:
+          typeof meta.ai_suggested_customer_type === 'string' && meta.ai_suggested_customer_type
+            ? meta.ai_suggested_customer_type
+            : null,
+        ai_suggestion_matched:
+          typeof meta.ai_suggestion_matched === 'boolean' ? meta.ai_suggestion_matched : null,
+        ai_suggestion_reasons: Array.isArray(meta.ai_suggestion_reasons)
+          ? meta.ai_suggestion_reasons.map(String)
+          : [],
+      });
+    }
+  }
 
   const raw = (data || {}) as Partial<ChatResponseAnalytics>;
   const rawSummary = (raw.summary || {}) as Partial<ChatAnalyticsSummary>;
@@ -187,6 +225,11 @@ export async function fetchChatResponseAnalytics(params?: {
     responder_ids: Array.isArray(c.responder_ids) ? c.responder_ids : [],
     median_reply_minutes: toNumOrNull(c.median_reply_minutes),
     qa_reviews: Array.isArray(c.qa_reviews) ? c.qa_reviews : [],
+    lead_tag: tagMap.get(c.id)?.lead_tag ?? null,
+    customer_type_tag: tagMap.get(c.id)?.customer_type_tag ?? null,
+    ai_suggested_customer_type: tagMap.get(c.id)?.ai_suggested_customer_type ?? null,
+    ai_suggestion_matched: tagMap.get(c.id)?.ai_suggestion_matched ?? null,
+    ai_suggestion_reasons: tagMap.get(c.id)?.ai_suggestion_reasons ?? [],
   }));
 
   const daily_trend: ChatAnalyticsDailyPoint[] = (

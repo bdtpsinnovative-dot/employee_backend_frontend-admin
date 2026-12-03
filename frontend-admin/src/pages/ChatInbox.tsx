@@ -32,6 +32,7 @@ import {
   Trophy,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import api from '../api';
 import type { ChatConversation, ChatMessage, ChatChannel, User, ChatRoutingGroup, ChatCareGroup, ChatAccessUser, ChatSystemConfig } from '../types';
 import { fetchUsers, fetchMe } from '../services/adminApi';
 import { avatarUrl } from '../components/tasks/taskUtils';
@@ -60,6 +61,7 @@ import {
   DEFAULT_CHAT_SYSTEM_CONFIG,
 } from '../services/chatRoutingService';
 import { LineIcon, FacebookIcon, InstagramIcon } from './ChatSettings';
+import { predictCustomerTypeFromMessages } from '../utils/customerTypePredictor';
 
 const QUICK_REPLIES = [
   'สวัสดีครับ ยินดีให้บริการครับ มีอะไรให้เราช่วยดูแลวันนี้ครับ?',
@@ -68,6 +70,21 @@ const QUICK_REPLIES = [
   'ขอบคุณที่ติดต่อสอบถามเข้ามาครับ หากมีข้อสงสัยเพิ่มเติมสอบถามได้ตลอดเวลานะครับ',
   'สินค้าชิ้นนี้มีพร้อมส่งครับ จัดส่งได้ภายใน 1-2 วันทำการครับ',
 ];
+
+const LEAD_STAGE_TAGS = [
+  { value: 'Interest', color: 'var(--text-primary)', bg: 'var(--surface-muted)', border: 'var(--border)' },
+  { value: 'Quality', color: 'var(--text-primary)', bg: 'var(--surface-muted)', border: 'var(--border)' },
+  { value: 'Closed', color: 'var(--text-primary)', bg: 'var(--surface-muted)', border: 'var(--border)' },
+  { value: 'Error', color: 'var(--text-primary)', bg: 'var(--surface-muted)', border: 'var(--border)' },
+] as const;
+
+const CUSTOMER_TYPE_TAGS = [
+  'Homeowner',
+  'Interior Designer',
+  'Architect',
+  'Turnkey',
+  'Constructor',
+] as const;
 
 // 🎨 Multi-Brand Presets & Styling
 const BRAND_PRESETS: Record<string, { label: string; shortLabel: string; bg: string; color: string }> = {
@@ -264,6 +281,11 @@ export default function ChatInbox() {
       return true;
     }
   });
+  const [editingTagGroup, setEditingTagGroup] = useState<'lead' | 'customer' | null>(null);
+
+  useEffect(() => {
+    setEditingTagGroup(null);
+  }, [selectedConv?.id]);
   useEffect(() => {
     try {
       localStorage.setItem('chat_inbox_sound_enabled', String(soundEnabled));
@@ -647,27 +669,44 @@ export default function ChatInbox() {
         );
       }
 
-      // 2) Trigger Outbound Webhook to n8n (so n8n pushes to LINE/Facebook API)
-      if (outboundWebhookUrl) {
+      // 2) Dispatch outbound message directly via our Backend API (/api/chat/send -> LINE / Facebook Graph API)
+      const customWebhook =
+        outboundWebhookUrl?.trim() || localStorage.getItem('n8n_outbound_webhook_url')?.trim();
+      const useCustomWebhook =
+        Boolean(customWebhook) && !customWebhook!.includes('bddevelopment.app.n8n.cloud');
+
+      if (useCustomWebhook && customWebhook) {
+        const res = await fetch(customWebhook, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            conversation_id: selectedConv.id,
+            platform: selectedConv.platform,
+            platform_user_id: selectedConv.platform_user_id,
+            brand: selectedConv.brand || 'terrahome',
+            content,
+            message_id: savedMsg.id,
+            sender_id: senderId,
+            sender_name: senderName,
+            sender_avatar: senderAvatar,
+            metadata: selectedConv.metadata,
+          }),
+        });
+        if (!res.ok) {
+          const errText = await res.text().catch(() => '');
+          throw new Error(`Webhook error (HTTP ${res.status}): ${errText || 'ไม่สามารถส่งออกได้'}`);
+        }
+      } else {
         try {
-          await fetch(outboundWebhookUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              conversation_id: selectedConv.id,
-              platform: selectedConv.platform,
-              platform_user_id: selectedConv.platform_user_id,
-              brand: selectedConv.brand || 'terrahome',
-              content,
-              message_id: savedMsg.id,
-              sender_id: senderId,
-              sender_name: senderName,
-              sender_avatar: senderAvatar,
-              metadata: selectedConv.metadata,
-            }),
+          await api.post('/api/chat/send', {
+            conversation_id: selectedConv.id,
+            content,
           });
-        } catch (webhookErr) {
-          console.warn('n8n outbound webhook call failed or was unreachable:', webhookErr);
+        } catch (sendErr: any) {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === savedMsg.id ? { ...m, status: 'failed' } : m))
+          );
+          alert('บันทึกข้อความแล้ว แต่ส่งออกไปหาลูกค้าไม่สำเร็จ: ' + (sendErr?.message || 'Unknown error'));
         }
       }
     } catch (err: any) {
@@ -707,6 +746,44 @@ export default function ChatInbox() {
     }
     if (assignModalConv?.id === updated.id) {
       setAssignModalConv(updated);
+    }
+  };
+
+  const handleToggleConversationTag = async (field: 'lead_tag' | 'customer_type_tag', value: string) => {
+    if (!selectedConv) return;
+    const prevConv = selectedConv;
+    const prevMeta = prevConv.metadata || {};
+    const currentValue = prevMeta[field] || null;
+    const nextValue = currentValue === value ? null : value;
+    const nextMeta: Record<string, any> = {
+      ...prevMeta,
+      [field]: nextValue,
+    };
+
+    if (field === 'customer_type_tag') {
+      const prediction = predictCustomerTypeFromMessages(messages);
+      nextMeta.ai_suggested_customer_type = prediction?.predicted ?? null;
+      nextMeta.ai_suggestion_matched =
+        nextValue && prediction ? nextValue === prediction.predicted : null;
+      nextMeta.ai_suggestion_reasons = prediction?.reasons ?? [];
+    }
+
+    const optimisticConv: ChatConversation = {
+      ...prevConv,
+      metadata: nextMeta,
+    };
+    applyUpdatedConversation(optimisticConv);
+    setEditingTagGroup(null);
+
+    try {
+      const { error } = await supabase
+        .from('chat_conversations')
+        .update({ metadata: nextMeta })
+        .eq('id', prevConv.id);
+      if (error) throw error;
+    } catch (e) {
+      console.error('Failed to update conversation tag:', e);
+      applyUpdatedConversation(prevConv);
     }
   };
 
@@ -1378,7 +1455,7 @@ export default function ChatInbox() {
   }
 
   return (
-    <div style={{ height: 'calc(100vh - 30px)', display: 'flex', flexDirection: 'column' }}>
+    <div style={{ flex: 1, height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
       {/* Main Chat Box Container */}
       <div
         style={{
@@ -1386,8 +1463,6 @@ export default function ChatInbox() {
           display: 'grid',
           gridTemplateColumns: '320px 1fr',
           background: 'var(--surface)',
-          border: '1px solid var(--border)',
-          borderRadius: '12px',
           overflow: 'hidden',
           minHeight: 0,
         }}
@@ -2248,6 +2323,42 @@ export default function ChatInbox() {
                             </div>
                           );
                         })()}
+                        {(conv.metadata?.lead_tag || conv.metadata?.customer_type_tag) && (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', marginTop: '4px' }}>
+                            {conv.metadata?.lead_tag && (
+                              <span
+                                style={{
+                                  fontSize: '0.62rem',
+                                  fontWeight: 600,
+                                  padding: '1px 6px',
+                                  borderRadius: '999px',
+                                  background: 'var(--surface-muted)',
+                                  color: 'var(--text-primary)',
+                                  border: '1px solid var(--border)',
+                                  lineHeight: 1.4,
+                                }}
+                              >
+                                {conv.metadata.lead_tag}
+                              </span>
+                            )}
+                            {conv.metadata?.customer_type_tag && (
+                              <span
+                                style={{
+                                  fontSize: '0.62rem',
+                                  fontWeight: 600,
+                                  padding: '1px 6px',
+                                  borderRadius: '999px',
+                                  background: 'var(--surface-muted)',
+                                  color: 'var(--text-secondary)',
+                                  border: '1px solid var(--border)',
+                                  lineHeight: 1.4,
+                                }}
+                              >
+                                {conv.metadata.customer_type_tag}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -2374,61 +2485,87 @@ export default function ChatInbox() {
                         </button>
                       </>
                     )}
-                    <span
-                      style={{
-                        padding: '2px 8px',
-                        borderRadius: '12px',
-                        fontSize: '0.7rem',
-                        fontWeight: 700,
-                        background:
-                          selectedConv.platform === 'line'
-                            ? '#06C755'
-                            : selectedConv.platform === 'instagram'
-                            ? '#E1306C'
-                            : '#0084FF',
-                        color: '#fff',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                      }}
-                    >
-                      {selectedConv.platform === 'line' ? (
-                        <>
-                          <LineIcon size={12} />
-                          <span>LINE OA</span>
-                        </>
-                      ) : selectedConv.platform === 'instagram' ? (
-                        <>
-                          <InstagramIcon size={12} />
-                          <span>Instagram</span>
-                        </>
-                      ) : (
-                        <>
-                          <FacebookIcon size={12} />
-                          <span>Facebook Page</span>
-                        </>
-                      )}
-                    </span>
                     {(() => {
                       const bInfo = getBrandDisplay(selectedConv.brand, channels);
+                      const platformTitle =
+                        selectedConv.platform === 'line'
+                          ? 'LINE OA'
+                          : selectedConv.platform === 'instagram'
+                          ? 'Instagram'
+                          : 'Facebook Page';
                       return (
                         <span
+                          title={`${bInfo.label} (${platformTitle})`}
                           style={{
                             fontSize: '0.75rem',
                             fontWeight: 700,
                             color: bInfo.bg,
                             display: 'inline-flex',
                             alignItems: 'center',
-                            gap: '4px',
+                            gap: '7px',
+                            marginLeft: '2px',
                           }}
                         >
-                          {bInfo.logo && (
-                            <img
-                              src={bInfo.logo}
-                              alt=""
-                              style={{ width: '14px', height: '14px', borderRadius: '50%', objectFit: 'cover' }}
-                            />
-                          )}
+                          <span
+                            style={{
+                              position: 'relative',
+                              width: '20px',
+                              height: '20px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {bInfo.logo ? (
+                              <img
+                                src={bInfo.logo}
+                                alt=""
+                                style={{ width: '20px', height: '20px', borderRadius: '50%', objectFit: 'cover' }}
+                              />
+                            ) : (
+                              <span
+                                style={{
+                                  width: '20px',
+                                  height: '20px',
+                                  borderRadius: '50%',
+                                  background: bInfo.bg,
+                                  color: bInfo.color,
+                                  fontSize: '10px',
+                                  fontWeight: 800,
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                }}
+                              >
+                                {bInfo.label.charAt(0).toUpperCase()}
+                              </span>
+                            )}
+                            <span
+                              style={{
+                                position: 'absolute',
+                                bottom: '-2px',
+                                right: '-3px',
+                                width: '12px',
+                                height: '12px',
+                                borderRadius: '50%',
+                                background: 'var(--surface)',
+                                border: '1.5px solid var(--surface)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
+                              }}
+                            >
+                              {selectedConv.platform === 'line' ? (
+                                <LineIcon size={9} />
+                              ) : selectedConv.platform === 'instagram' ? (
+                                <InstagramIcon size={9} />
+                              ) : (
+                                <FacebookIcon size={9} />
+                              )}
+                            </span>
+                          </span>
                           <span>{bInfo.label}</span>
                         </span>
                       );
@@ -2452,17 +2589,22 @@ export default function ChatInbox() {
 
                   return (
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      {/* Assigned Agent / Group Badge & Dropdown Trigger */}
+                      {/* Assigned Agent / Group Badge & Dropdown Trigger (Admin Only for Editing) */}
                       <div style={{ position: 'relative' }}>
+                        {(() => {
+                          const canManageAssign = currentUser?.role === 'admin';
+                          return (
+                            <>
                         <button
-                          onClick={() => setShowAssignDropdown(!showAssignDropdown)}
+                          type="button"
+                          onClick={canManageAssign ? () => setShowAssignDropdown(!showAssignDropdown) : undefined}
                           style={{
                             padding: '5px 10px',
                             borderRadius: '8px',
                             fontSize: '0.78rem',
                             fontWeight: 600,
                             border: '1px solid var(--border)',
-                            cursor: 'pointer',
+                            cursor: canManageAssign ? 'pointer' : 'default',
                             background: assignedAgent || headerGroupName ? 'var(--surface-muted)' : '#FEF3C7',
                             color: assignedAgent || headerGroupName ? 'var(--text-primary)' : '#92400E',
                             display: 'flex',
@@ -2472,7 +2614,9 @@ export default function ChatInbox() {
                           title={
                             headerAgents.length > 0
                               ? `${headerGroupName ? `กลุ่ม: ${headerGroupName} • ` : ''}ผู้ดูแล: ${headerAgents.map((a) => a.first_name || a.nickname).join(', ')}`
-                              : 'คลิกเพื่อเลือกหรือเปลี่ยนผู้ดูแลลูกค้าคนนี้'
+                              : canManageAssign
+                              ? 'คลิกเพื่อเลือกหรือเปลี่ยนผู้ดูแลลูกค้าคนนี้'
+                              : 'ยังไม่มีผู้ดูแล'
                           }
                         >
                           {isGroupDisplay ? (
@@ -2557,11 +2701,11 @@ export default function ChatInbox() {
                               <span>ยังไม่มีผู้ดูแล</span>
                             </>
                           )}
-                          <ChevronDown size={13} style={{ opacity: 0.6 }} />
+                          {canManageAssign && <ChevronDown size={13} style={{ opacity: 0.6 }} />}
                         </button>
 
-                        {/* Dropdown Menu */}
-                        {showAssignDropdown && (
+                        {/* Dropdown Menu (Admin Only) */}
+                        {canManageAssign && showAssignDropdown && (
                           <>
                             <div
                               style={{ position: 'fixed', inset: 0, zIndex: 998 }}
@@ -2745,7 +2889,7 @@ export default function ChatInbox() {
                               >
                                 👤 มอบหมายรายบุคคล (เซลล์/ผู้ดูแล)
                               </div>
-                              {users.filter(u => u.role !== 'admin' && hasChatAccess(u, accessUsers, routingGroups)).map((u) => {
+                              {users.filter(u => hasChatAccess(u, accessUsers, routingGroups)).map((u) => {
                                 const isSelected = selectedConv.assigned_to === u.id;
                                 return (
                                   <div
@@ -2806,33 +2950,37 @@ export default function ChatInbox() {
                             </div>
                           </>
                         )}
+                          </>
+                          );
+                        })()}
                       </div>
 
-                      {/* Button: 🎲 สุ่มคนดูแล */}
-                      <button
-                        onClick={() => void handleRandomAssign()}
-                        disabled={isAssigning}
-                        style={{
-                          padding: '5px 12px',
-                          borderRadius: '8px',
-                          fontSize: '0.78rem',
-                          fontWeight: 700,
-                          border: 'none',
-                          background: 'linear-gradient(135deg, #4F46E5 0%, #3B82F6 100%)',
-                          color: '#fff',
-                          cursor: isAssigning ? 'not-allowed' : 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '5px',
-                          boxShadow: '0 2px 6px rgba(79, 70, 229, 0.25)',
-                          opacity: isAssigning ? 0.7 : 1,
-                          transition: 'all 0.15s ease',
-                        }}
-                        title="สุ่มผู้ดูแลตามกลุ่มแอดมินที่ตั้งค่าไว้"
-                      >
-                        <Shuffle size={13} />
-                        <span>{isAssigning ? 'กำลังสุ่ม...' : '🎲 สุ่มคนดูแล'}</span>
-                      </button>
+                      {/* Button: 🎲 สุ่มคนดูแล (Admin Only) */}
+                      {currentUser?.role === 'admin' && (
+                        <button
+                          onClick={() => void handleRandomAssign()}
+                          disabled={isAssigning}
+                          style={{
+                            padding: '6px 12px',
+                            borderRadius: '8px',
+                            fontSize: '0.78rem',
+                            fontWeight: 600,
+                            border: '1px solid var(--border)',
+                            background: 'var(--surface-muted)',
+                            color: 'var(--text-primary)',
+                            cursor: isAssigning ? 'not-allowed' : 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            opacity: isAssigning ? 0.7 : 1,
+                            transition: 'all 0.15s ease',
+                          }}
+                          title="สุ่มผู้ดูแลตามกลุ่มแอดมินที่ตั้งค่าไว้"
+                        >
+                          <Shuffle size={13} />
+                          <span>{isAssigning ? 'กำลังสุ่ม...' : '🎲 สุ่มคนดูแล'}</span>
+                        </button>
+                      )}
                     </div>
                   );
                 })()}
@@ -2911,11 +3059,11 @@ export default function ChatInbox() {
                       padding: '6px 10px',
                       borderRadius: '8px',
                       fontSize: '0.78rem',
-                      fontWeight: 700,
-                      border: '1px solid #FDE68A',
+                      fontWeight: 600,
+                      border: '1px solid var(--border)',
                       cursor: 'pointer',
-                      background: '#FFFBEB',
-                      color: '#B45309',
+                      background: 'var(--surface-muted)',
+                      color: 'var(--text-primary)',
                       display: 'flex',
                       alignItems: 'center',
                       gap: '5px',
@@ -3265,40 +3413,6 @@ export default function ChatInbox() {
                             })}
                             {msg.status === 'sending' && ' (กำลังส่ง...)'}
                           </span>
-
-                          {!isAgent && (
-                            <span
-                              title={`ข้อความจาก ${
-                                selectedConv.platform === 'line' ? 'LINE OA' : selectedConv.platform === 'facebook' ? 'Facebook' : 'Instagram'
-                              }`}
-                              style={{
-                                fontSize: '9px',
-                                fontWeight: 700,
-                                padding: '0 4px',
-                                borderRadius: '3px',
-                                background:
-                                  selectedConv.platform === 'line'
-                                    ? '#ECFDF5'
-                                    : selectedConv.platform === 'facebook'
-                                    ? '#EFF6FF'
-                                    : '#FDF2F8',
-                                color:
-                                  selectedConv.platform === 'line'
-                                    ? '#047857'
-                                    : selectedConv.platform === 'facebook'
-                                    ? '#1D4ED8'
-                                    : '#BE185D',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '2px',
-                              }}
-                            >
-                              {selectedConv.platform === 'line' && <LineIcon size={9} />}
-                              {selectedConv.platform === 'facebook' && <FacebookIcon size={9} />}
-                              {selectedConv.platform === 'instagram' && <InstagramIcon size={9} />}
-                              <span>{selectedConv.platform === 'line' ? 'LINE' : selectedConv.platform === 'facebook' ? 'FB' : 'IG'}</span>
-                            </span>
-                          )}
                         </div>
                       </div>
 
@@ -3365,41 +3479,231 @@ export default function ChatInbox() {
               <div ref={messagesEndRef} />
             </div>
 
-            {/* Quick Replies Tray */}
-            <div
-              style={{
-                padding: '6px 16px',
-                borderTop: '1px solid var(--border)',
-                background: 'var(--surface)',
-                display: 'flex',
-                gap: '8px',
-                overflowX: 'auto',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <Sparkles size={13} style={{ color: '#F59E0B' }} />
-                <span>คำตอบด่วน:</span>
-              </span>
-              {QUICK_REPLIES.map((reply, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => setInputMessage(reply)}
+            {/* Single Compact Bar: Quick Replies + Lead/Customer Tags */}
+            {(() => {
+              const selectedLeadTag = selectedConv?.metadata?.lead_tag as string | null | undefined;
+              const selectedCustomerType = selectedConv?.metadata?.customer_type_tag as string | null | undefined;
+              const prediction = predictCustomerTypeFromMessages(messages);
+
+              const isLeadCollapsed = Boolean(selectedLeadTag) && editingTagGroup !== 'lead';
+              const isCustomerCollapsed = Boolean(selectedCustomerType) && editingTagGroup !== 'customer';
+              const showStep2 = Boolean(selectedLeadTag || selectedCustomerType || prediction || editingTagGroup === 'customer');
+
+              return (
+                <div
                   style={{
-                    padding: '3px 10px',
-                    borderRadius: '14px',
-                    fontSize: '0.72rem',
-                    background: 'var(--surface-muted)',
-                    border: '1px solid var(--border)',
-                    color: 'var(--text-primary)',
-                    cursor: 'pointer',
-                    flexShrink: 0,
+                    padding: '6px 16px',
+                    borderTop: '1px solid var(--border)',
+                    background: 'var(--surface)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    flexWrap: 'wrap',
                   }}
                 >
-                  {reply.slice(0, 24)}...
-                </button>
-              ))}
-            </div>
+                  <span title="คำตอบด่วน" style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+                    <Sparkles size={13} style={{ color: '#F59E0B' }} />
+                  </span>
+                  {QUICK_REPLIES.map((reply, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => setInputMessage(reply)}
+                      title={reply}
+                      style={{
+                        padding: '3px 10px',
+                        borderRadius: '14px',
+                        fontSize: '0.72rem',
+                        background: 'var(--surface-muted)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-primary)',
+                        cursor: 'pointer',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {reply.slice(0, 20)}...
+                    </button>
+                  ))}
+
+                  <span style={{ width: '1px', height: '16px', background: 'var(--border)', margin: '0 2px', flexShrink: 0 }} />
+
+                  {/* Step 1: Lead Stage */}
+                  {isLeadCollapsed && selectedLeadTag ? (
+                    <button
+                      type="button"
+                      onClick={() => setEditingTagGroup('lead')}
+                      title="คลิกเพื่อแก้ไขสถานะ"
+                      style={{
+                        padding: '2px 10px',
+                        borderRadius: '14px',
+                        fontSize: '0.72rem',
+                        fontWeight: 600,
+                        background: 'var(--surface-muted)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--text-primary)',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <span>{selectedLeadTag}</span>
+                      <ChevronDown size={12} />
+                    </button>
+                  ) : (
+                    <>
+                      {LEAD_STAGE_TAGS.map((tag) => {
+                        const active = selectedLeadTag === tag.value;
+                        return (
+                          <button
+                            key={tag.value}
+                            type="button"
+                            onClick={() => void handleToggleConversationTag('lead_tag', tag.value)}
+                            style={{
+                              padding: '2px 10px',
+                              borderRadius: '14px',
+                              fontSize: '0.72rem',
+                              fontWeight: active ? 700 : 500,
+                              background: 'var(--surface-muted)',
+                              border: `1px solid ${active ? 'var(--text-secondary)' : 'var(--border)'}`,
+                              color: 'var(--text-primary)',
+                              cursor: 'pointer',
+                              transition: 'all 0.15s ease',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {tag.value}
+                          </button>
+                        );
+                      })}
+                      {editingTagGroup === 'lead' && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingTagGroup(null)}
+                          title="ปิด"
+                          style={{
+                            padding: '2px 4px',
+                            borderRadius: '10px',
+                            background: 'transparent',
+                            border: 'none',
+                            color: 'var(--text-secondary)',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                          }}
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
+                    </>
+                  )}
+
+                  {/* Step 2: Customer Type */}
+                  {showStep2 && (
+                    <>
+                      {isCustomerCollapsed && selectedCustomerType ? (
+                        <button
+                          type="button"
+                          onClick={() => setEditingTagGroup('customer')}
+                          title="คลิกเพื่อแก้ไขประเภทลูกค้า"
+                          style={{
+                            padding: '2px 10px',
+                            borderRadius: '14px',
+                            fontSize: '0.72rem',
+                            fontWeight: 600,
+                            background: 'var(--surface-muted)',
+                            border: '1px solid var(--border)',
+                            color: 'var(--text-primary)',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <span>{selectedCustomerType}</span>
+                          <ChevronDown size={12} />
+                        </button>
+                      ) : (
+                        <>
+                          {prediction && !selectedCustomerType && (
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleConversationTag('customer_type_tag', prediction.predicted)}
+                              title={`คำที่พบ: ${prediction.reasons.join(', ')} (ความมั่นใจ ~${prediction.confidencePct}%) — คลิกเพื่อยืนยัน`}
+                              style={{
+                                padding: '2px 10px',
+                                borderRadius: '14px',
+                                fontSize: '0.72rem',
+                                fontWeight: 600,
+                                background: 'var(--surface-muted)',
+                                border: '1px dashed var(--text-secondary)',
+                                color: 'var(--text-primary)',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                flexShrink: 0,
+                              }}
+                            >
+                              <Sparkles size={11} style={{ color: 'var(--text-secondary)' }} />
+                              <span>{prediction.predicted}</span>
+                            </button>
+                          )}
+                          {CUSTOMER_TYPE_TAGS.map((typeLabel) => {
+                            const active = selectedCustomerType === typeLabel;
+                            const isSuggested = prediction?.predicted === typeLabel && !selectedCustomerType;
+                            return (
+                              <button
+                                key={typeLabel}
+                                type="button"
+                                onClick={() => void handleToggleConversationTag('customer_type_tag', typeLabel)}
+                                style={{
+                                  padding: '2px 10px',
+                                  borderRadius: '14px',
+                                  fontSize: '0.72rem',
+                                  fontWeight: active ? 700 : 500,
+                                  background: 'var(--surface-muted)',
+                                  border: `1px ${isSuggested ? 'dashed' : 'solid'} ${
+                                    active || isSuggested ? 'var(--text-secondary)' : 'var(--border)'
+                                  }`,
+                                  color: 'var(--text-primary)',
+                                  cursor: 'pointer',
+                                  transition: 'all 0.15s ease',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {typeLabel}
+                              </button>
+                            );
+                          })}
+                          {editingTagGroup === 'customer' && (
+                            <button
+                              type="button"
+                              onClick={() => setEditingTagGroup(null)}
+                              title="ปิด"
+                              style={{
+                                padding: '2px 4px',
+                                borderRadius: '10px',
+                                background: 'transparent',
+                                border: 'none',
+                                color: 'var(--text-secondary)',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                              }}
+                            >
+                              <X size={12} />
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Bottom Input Area or Locked Notice based on Reply Policy */}
             {(() => {
@@ -4358,7 +4662,7 @@ export default function ChatInbox() {
                 <button
                   type="button"
                   onClick={async () => {
-                    const authorized = users.filter((u) => u.role !== 'admin' && hasChatAccess(u, accessUsers, routingGroups));
+                    const authorized = users.filter((u) => hasChatAccess(u, accessUsers, routingGroups));
                     const remaining = authorized.filter((u) => !modalAgentIds.has(u.id));
                     if (remaining.length === 0) {
                       alert('ทีมงานที่ได้รับอนุญาตทุกคนกำลังดูแลลูกค้ารายนี้อยู่แล้วครับ');

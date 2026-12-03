@@ -578,6 +578,11 @@ export interface ChatConversationAnalyticsItem {
   responder_ids: string[];
   median_reply_minutes: number | null;
   qa_reviews: ChatQAReview[];
+  lead_tag?: string | null;
+  customer_type_tag?: string | null;
+  ai_suggested_customer_type?: string | null;
+  ai_suggestion_matched?: boolean | null;
+  ai_suggestion_reasons?: string[];
 }
 
 export interface ChatAnalyticsDailyPoint {

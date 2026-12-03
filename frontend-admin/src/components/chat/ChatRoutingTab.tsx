@@ -238,9 +238,9 @@ export default function ChatRoutingTab(_props: ChatRoutingTabProps) {
     (val: 'all' | 'named' | 'auto') => patchParams({ filter: val === 'all' ? null : val }),
     [patchParams]
   );
-  const viewMode = getEnumParam('view', ['groups', 'agents'] as const, 'groups');
+  const viewMode = getEnumParam('view', ['all', 'groups', 'agents'] as const, 'all');
   const setViewMode = useCallback(
-    (val: 'groups' | 'agents') => patchParams({ view: val === 'groups' ? null : val }),
+    (val: 'all' | 'groups' | 'agents') => patchParams({ view: val === 'all' ? null : val }),
     [patchParams]
   );
   const agentFilter = getEnumParam('agent_filter', ['all', 'has_customers', 'no_customers'] as const, 'all');
@@ -968,8 +968,19 @@ export default function ChatRoutingTab(_props: ChatRoutingTabProps) {
       {/* Top Toolbar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Segmented Switcher: รายกลุ่ม vs รายบุคคล */}
+          {/* Segmented Switcher: ทั้งหมด vs รายกลุ่ม vs รายบุคคล */}
           <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-200/80 dark:bg-zinc-800 border border-slate-300/80 dark:border-zinc-700">
+            <button
+              type="button"
+              onClick={() => setViewMode('all')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                viewMode === 'all'
+                  ? 'bg-white dark:bg-zinc-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <span>ทั้งหมด ({displayGroups.length + displayAgents.length})</span>
+            </button>
             <button
               type="button"
               onClick={() => setViewMode('groups')}
@@ -1073,11 +1084,6 @@ export default function ChatRoutingTab(_props: ChatRoutingTabProps) {
             </div>
           )}
 
-          <span className="hidden xl:inline text-[11px] text-slate-400">
-            {viewMode === 'groups'
-              ? '• รวมกลุ่มตามทีมผู้ดูแล (> 1 คน) และดึงลูกค้าที่ดูแลร่วมกันเข้ามาอยู่ในบล็อกเดียว'
-              : `• เซลล์เดี่ยวดูแลลูกค้า (${displayAgents.reduce((s, a) => s + a.customers.length, 0)} ลค.) · รอจ่ายงาน (${unassignedCustomerCount} ลค.)`}
-          </span>
         </div>
 
         <div className="flex items-center gap-2">
@@ -1088,7 +1094,7 @@ export default function ChatRoutingTab(_props: ChatRoutingTabProps) {
               value={listSearch}
               onChange={(e) => setListSearch(e.target.value)}
               onBlur={flushListSearch}
-              placeholder={viewMode === 'groups' ? 'ค้นหากลุ่ม, ลูกค้า, เซลล์...' : 'ค้นหาเซลล์, ชื่อเล่น, แผนก, ลูกค้า...'}
+              placeholder={viewMode === 'agents' ? 'ค้นหาเซลล์, ชื่อเล่น, แผนก, ลูกค้า...' : 'ค้นหากลุ่ม, ลูกค้า, เซลล์...'}
               className="w-full pl-8 pr-7 py-1.5 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-xs outline-none focus:border-blue-500"
             />
             {listSearch && (
@@ -1102,7 +1108,7 @@ export default function ChatRoutingTab(_props: ChatRoutingTabProps) {
             )}
           </div>
 
-          {viewMode === 'groups' && (
+          {(viewMode === 'groups' || viewMode === 'all') && (
             <button
               type="button"
               onClick={handleOpenCreate}
@@ -1115,9 +1121,16 @@ export default function ChatRoutingTab(_props: ChatRoutingTabProps) {
         </div>
       </div>
 
-      {/* Block Grid */}
-      {viewMode === 'groups' ? (
-        loading ? (
+      {/* Groups Section */}
+      {(viewMode === 'all' || viewMode === 'groups') && (
+        <div className="space-y-2.5">
+          {viewMode === 'all' && (
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-zinc-200">
+              <Users size={14} className="text-slate-500" />
+              <span>กลุ่ม ({displayGroups.length})</span>
+            </div>
+          )}
+          {loading ? (
           <div className="py-12 text-center text-slate-400 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl">
             <RefreshCw size={22} className="animate-spin mx-auto mb-2 text-blue-600" />
             <p className="text-xs font-medium">กำลังโหลดข้อมูลกลุ่มแชท...</p>
@@ -1389,10 +1402,20 @@ export default function ChatRoutingTab(_props: ChatRoutingTabProps) {
             );
           })}
         </div>
-      )
-    ) : (
-        /* Block Grid for Individual Agents */
-        loading ? (
+      )}
+        </div>
+      )}
+
+      {/* Individual Agents Section */}
+      {(viewMode === 'all' || viewMode === 'agents') && (
+        <div className="space-y-2.5">
+          {viewMode === 'all' && (
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-zinc-200 pt-2">
+              <UserIcon size={14} className="text-slate-500" />
+              <span>รายบุคคล ({displayAgents.length})</span>
+            </div>
+          )}
+          {loading ? (
           <div className="py-12 text-center text-slate-400 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl">
             <RefreshCw size={22} className="animate-spin mx-auto mb-2 text-blue-600" />
             <p className="text-xs font-medium">กำลังโหลดข้อมูลผู้ดูแลรายบุคคล...</p>
@@ -1551,7 +1574,8 @@ export default function ChatRoutingTab(_props: ChatRoutingTabProps) {
               );
             })}
           </div>
-        )
+        )}
+        </div>
       )}
 
       {/* ================= MODAL: CREATE / EDIT CHAT GROUP (CLEAN, ZERO CLIPPING) ================= */}
