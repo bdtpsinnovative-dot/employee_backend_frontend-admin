@@ -955,6 +955,192 @@ export async function fetchChatSystemConfig(): Promise<ChatSystemConfig> {
   }
 }
 
+export type RedistributeTargetMode = 'unassign' | 'ratio' | 'ordered';
+
+export interface RedistributionPlanItem {
+  conv: ChatConversation;
+  targetAgentId: string | null;
+  targetAgentName: string | null;
+}
+
+export interface RedistributionPlanSummary {
+  matchedConvs: ChatConversation[];
+  items: RedistributionPlanItem[];
+  assignedCount: number;
+  unassignedCount: number;
+  targetCounts: Record<string, number>;
+}
+
+/**
+ * Compute a deterministic preview/execution plan for safely unassigning or redistributing
+ * a selected subset of active conversations.
+ */
+export function computeRedistributionPlan(params: {
+  conversations: ChatConversation[];
+  selectedSources: string[];
+  brandFilter: string;
+  mode: RedistributeTargetMode;
+  orderedTargetIds: string[];
+  respectBrandLock: boolean;
+  users: User[];
+  accessUsers: ChatAccessUser[];
+  systemConfig: ChatSystemConfig;
+  initialActiveCounts?: Record<string, number>;
+  initialEpochCounts?: Record<string, number>;
+}): RedistributionPlanSummary {
+  const {
+    conversations,
+    selectedSources,
+    brandFilter,
+    mode,
+    orderedTargetIds,
+    respectBrandLock,
+    users,
+    accessUsers,
+    systemConfig,
+    initialActiveCounts = {},
+    initialEpochCounts = {},
+  } = params;
+
+  const sourceSet = new Set(selectedSources);
+  if (sourceSet.size === 0) {
+    return { matchedConvs: [], items: [], assignedCount: 0, unassignedCount: 0, targetCounts: {} };
+  }
+
+  const normalizedBrandFilter = brandFilter === 'all' ? 'all' : normalizeBrandSlug(brandFilter);
+
+  const matchedConvs = conversations.filter((conv) => {
+    if (conv.status === 'resolved') return false;
+    if (normalizedBrandFilter !== 'all' && normalizeBrandSlug(conv.brand) !== normalizedBrandFilter) {
+      return false;
+    }
+    const assignedIds = getConversationAgentIds(conv);
+    if (assignedIds.length === 0) {
+      return sourceSet.has('__unassigned__');
+    }
+    return assignedIds.some((id) => sourceSet.has(id));
+  });
+
+  if (matchedConvs.length === 0) {
+    return { matchedConvs: [], items: [], assignedCount: 0, unassignedCount: 0, targetCounts: {} };
+  }
+
+  // Subtract moved conversations from simulated active/epoch counts so ratio balancing reflects post-move load
+  const simActiveCounts: Record<string, number> = { ...initialActiveCounts };
+  const simEpochCounts: Record<string, number> = { ...initialEpochCounts };
+  const epochMs = systemConfig.routing_epoch_at ? new Date(systemConfig.routing_epoch_at).getTime() : 0;
+
+  matchedConvs.forEach((conv) => {
+    const ids = getConversationAgentIds(conv);
+    ids.forEach((id) => {
+      if ((simActiveCounts[id] || 0) > 0) simActiveCounts[id] -= 1;
+    });
+    if (conv.assigned_to && epochMs) {
+      const assignedMs = conv.metadata?.assigned_at ? new Date(conv.metadata.assigned_at).getTime() : 0;
+      if (assignedMs >= epochMs && (simEpochCounts[conv.assigned_to] || 0) > 0) {
+        simEpochCounts[conv.assigned_to] -= 1;
+      }
+    }
+  });
+
+  const eligiblePool = getEligibleActiveAgents(users, accessUsers, systemConfig);
+  const targetCounts: Record<string, number> = {};
+  const items: RedistributionPlanItem[] = [];
+  let assignedCount = 0;
+  let unassignedCount = 0;
+  let rrCursor = 0;
+
+  for (const conv of matchedConvs) {
+    let targetAgentId: string | null = null;
+    let targetAgentName: string | null = null;
+
+    if (mode === 'ratio') {
+      const picked = pickDeficitAgent(eligiblePool, systemConfig, simEpochCounts, simActiveCounts, conv.brand);
+      if (picked) {
+        targetAgentId = picked.id;
+        targetAgentName = picked.nickname || picked.first_name || 'เซลล์';
+        simEpochCounts[picked.id] = (simEpochCounts[picked.id] || 0) + 1;
+        simActiveCounts[picked.id] = (simActiveCounts[picked.id] || 0) + 1;
+      }
+    } else if (mode === 'ordered' && orderedTargetIds.length > 0) {
+      for (let offset = 0; offset < orderedTargetIds.length; offset++) {
+        const idx = (rrCursor + offset) % orderedTargetIds.length;
+        const candidateId = orderedTargetIds[idx];
+        const allowedBrands = systemConfig.agent_weights?.[candidateId]?.allowed_brands;
+        if (respectBrandLock && !isBrandAllowed(allowedBrands, conv.brand)) {
+          continue;
+        }
+        const candidateUser = users.find((u) => u.id === candidateId);
+        targetAgentId = candidateId;
+        targetAgentName = candidateUser ? candidateUser.nickname || candidateUser.first_name || 'เซลล์' : 'เซลล์';
+        rrCursor = (idx + 1) % orderedTargetIds.length;
+        break;
+      }
+    }
+
+    if (targetAgentId) {
+      assignedCount++;
+      targetCounts[targetAgentId] = (targetCounts[targetAgentId] || 0) + 1;
+    } else {
+      unassignedCount++;
+    }
+
+    items.push({ conv, targetAgentId, targetAgentName });
+  }
+
+  return { matchedConvs, items, assignedCount, unassignedCount, targetCounts };
+}
+
+/**
+ * Execute a computed redistribution plan on chat_conversations in batches.
+ */
+export async function executeRedistributionPlan(items: RedistributionPlanItem[]): Promise<number> {
+  if (items.length === 0) return 0;
+
+  const nowIso = new Date().toISOString();
+  const chunkSize = 25;
+  let updated = 0;
+
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const batch = items.slice(i, i + chunkSize);
+    await Promise.all(
+      batch.map(async ({ conv, targetAgentId, targetAgentName }) => {
+        const nextMeta: Record<string, unknown> = { ...(conv.metadata || {}) };
+
+        if (targetAgentId) {
+          nextMeta.assigned_name = targetAgentName;
+          nextMeta.assigned_group_id = null;
+          nextMeta.assigned_group_name = null;
+          nextMeta.assigned_agent_ids = [targetAgentId];
+          nextMeta.assigned_at = nowIso;
+          nextMeta.auto_routed = true;
+        } else {
+          delete nextMeta.assigned_name;
+          delete nextMeta.assigned_group_id;
+          delete nextMeta.assigned_group_name;
+          delete nextMeta.assigned_agent_ids;
+          delete nextMeta.assigned_at;
+          delete nextMeta.auto_routed;
+        }
+
+        const { error } = await supabase
+          .from('chat_conversations')
+          .update({
+            assigned_to: targetAgentId,
+            metadata: nextMeta,
+            updated_at: nowIso,
+          })
+          .eq('id', conv.id);
+
+        if (error) throw error;
+        updated++;
+      })
+    );
+  }
+
+  return updated;
+}
+
 export async function saveChatSystemConfig(config: ChatSystemConfig): Promise<boolean> {
   try {
     const { error } = await supabase

@@ -36,6 +36,7 @@ import type { DetectedAutoCareGroup } from '../../services/chatRoutingService';
 import type { ChatSystemConfig, User, ChatAccessUser, ChatCareGroup, ChatChannel, AgentWeightConfig } from '../../types';
 import { avatarUrl } from '../tasks/taskUtils';
 import ChatDistributionModal from './ChatDistributionModal';
+import ChatRedistributeModal from './ChatRedistributeModal';
 import BrandLockSelector from './BrandLockSelector';
 import { useQueryParams } from '../../utils/urlParams';
 
@@ -111,6 +112,7 @@ export default function ChatSystemConfigTab({ onNavigateToAccess, onNavigateToGr
   );
   const didInitSubRef = useRef(false);
   const [showDistributionModal, setShowDistributionModal] = useState(false);
+  const [showRedistributeModal, setShowRedistributeModal] = useState(false);
   const [distributionLaunchMode, setDistributionLaunchMode] = useState<'agents' | 'groups'>('agents');
 
   const loadData = useCallback(async () => {
@@ -999,6 +1001,16 @@ export default function ChatSystemConfigTab({ onNavigateToAccess, onNavigateToGr
                   <RotateCcw size={11} />
                   <span>1:1 เท่ากัน</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowRedistributeModal(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-800/70 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-[11px] font-bold transition-all cursor-pointer"
+                  title="เลือกเฉพาะผู้ดูแลต้นทางที่จะถอด หรือโอนย้าย/สุ่มจ่าย/เรียงคิวใหม่พร้อมดูตัวอย่างก่อนยืนยัน"
+                >
+                  <Dices size={11} />
+                  <span>โอนย้าย / สุ่มแบบเลือก</span>
+                </button>
               </>
             )}
 
@@ -1291,6 +1303,26 @@ export default function ChatSystemConfigTab({ onNavigateToAccess, onNavigateToGr
             void loadData();
           }}
           initialMode={distributionLaunchMode}
+        />
+      )}
+
+      {showRedistributeModal && (
+        <ChatRedistributeModal
+          isOpen={showRedistributeModal}
+          onClose={() => setShowRedistributeModal(false)}
+          users={users}
+          staffWithChatAccess={staffWithChatAccess}
+          accessUsers={accessUsers}
+          systemConfig={config}
+          brandOptions={brandOptions}
+          activeCounts={workload.activeCounts}
+          epochCounts={workload.epochCounts}
+          onCompleted={(summary) => {
+            showNotification(
+              `ดำเนินการสำเร็จ ${summary.updatedCount} เคส (จ่ายให้ผู้รับ ${summary.assignedCount} • ว่าง ${summary.unassignedCount})`
+            );
+            void loadData();
+          }}
         />
       )}
     </form>
