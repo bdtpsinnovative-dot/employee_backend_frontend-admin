@@ -2413,11 +2413,11 @@ export default function ChatInbox() {
                                   style={{
                                     fontSize: '0.62rem',
                                     fontWeight: 700,
-                                    padding: '1px 6px',
+                                    padding: '1px 7px',
                                     borderRadius: '999px',
-                                    background: `${stageColor}18`,
-                                    color: stageColor,
-                                    border: `1px solid ${stageColor}45`,
+                                    background: stageColor,
+                                    color: '#fff',
+                                    border: `1px solid ${stageColor}`,
                                     lineHeight: 1.4,
                                   }}
                                 >
@@ -2432,11 +2432,11 @@ export default function ChatInbox() {
                                   style={{
                                     fontSize: '0.62rem',
                                     fontWeight: 700,
-                                    padding: '1px 6px',
+                                    padding: '1px 7px',
                                     borderRadius: '999px',
-                                    background: `${typeColor}16`,
-                                    color: typeColor,
-                                    border: `1px solid ${typeColor}40`,
+                                    background: typeColor,
+                                    color: '#fff',
+                                    border: `1px solid ${typeColor}`,
                                     lineHeight: 1.4,
                                   }}
                                 >
