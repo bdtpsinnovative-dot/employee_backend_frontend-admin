@@ -8,6 +8,7 @@ import {
   Lock,
   Search,
   Crown,
+  Pencil,
 } from 'lucide-react';
 import { fetchUsers } from '../../services/adminApi';
 import { supabase } from '../../lib/supabase';
@@ -86,6 +87,9 @@ export default function ChatAccessTab({ selectedBrandSlug = 'all' }: ChatAccessT
   const [addAdminBrands, setAddAdminBrands] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
+  const [editingUser, setEditingUser] = useState<DisplayAccessItem | null>(null);
+  const [editEnabled, setEditEnabled] = useState(true);
+  const [editAdminBrands, setEditAdminBrands] = useState<string[]>([]);
 
   const loadData = useCallback(async () => {
     try {
@@ -149,6 +153,42 @@ export default function ChatAccessTab({ selectedBrandSlug = 'all' }: ChatAccessT
   };
 
   // Revoke permission (or remove from current brand when scoped to a brand)
+  const openEditModal = (item: DisplayAccessItem) => {
+    if (item.isSuperAdmin) return;
+    setEditingUser(item);
+    setEditEnabled(item.isEnabled);
+    setEditAdminBrands(item.adminBrands);
+  };
+
+  const handleSaveEditUser = async () => {
+    if (!editingUser) return;
+    try {
+      setSaving(true);
+      const updated = accessUsers.map((u) => {
+        if (u.user_id !== editingUser.id) return u;
+        const next: ChatAccessUser = {
+          ...u,
+          is_enabled: editEnabled,
+        };
+        if (editAdminBrands.length > 0) {
+          next.admin_brands = editAdminBrands;
+        } else {
+          delete next.admin_brands;
+        }
+        return next;
+      });
+      const ok = await saveChatAccessUsers(updated);
+      if (!ok) throw new Error('บันทึกสิทธิ์ไม่สำเร็จ');
+      setAccessUsers(updated);
+      setEditingUser(null);
+      showNotification('บันทึกการแก้ไขสิทธิ์เรียบร้อยแล้ว');
+    } catch (err: any) {
+      alert('เกิดข้อผิดพลาด: ' + err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleRevoke = async (userId: string) => {
     const user = users.find((u) => u.id === userId);
     const name = user ? `${user.first_name} ${user.last_name}` : 'พนักงาน';
@@ -504,8 +544,9 @@ export default function ChatAccessTab({ selectedBrandSlug = 'all' }: ChatAccessT
                       return (
                         <tr
                           key={item.id}
+                          onClick={() => openEditModal(item)}
                           className={`hover:bg-slate-50/60 dark:hover:bg-zinc-850/40 transition-colors ${
-                            item.isSuperAdmin ? 'bg-purple-50/20 dark:bg-purple-950/10' : ''
+                            item.isSuperAdmin ? 'bg-purple-50/20 dark:bg-purple-950/10' : 'cursor-pointer'
                           }`}
                         >
                           {/* User Info */}
@@ -584,7 +625,10 @@ export default function ChatAccessTab({ selectedBrandSlug = 'all' }: ChatAccessT
                               </span>
                             ) : (
                               <button
-                                onClick={() => void handleToggleEnable(item.id)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleToggleEnable(item.id);
+                                }}
                                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap transition-all cursor-pointer ${
                                   !item.isEnabled
                                     ? 'bg-slate-100 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400 hover:bg-slate-200'
@@ -630,7 +674,10 @@ export default function ChatAccessTab({ selectedBrandSlug = 'all' }: ChatAccessT
                                     <button
                                       key={b.slug}
                                       type="button"
-                                      onClick={() => void handleToggleAdminBrand(item.id, b.slug)}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleToggleAdminBrand(item.id, b.slug);
+                                      }}
                                       title={
                                         isBrandAdmin
                                           ? `เป็นแอดมินแบรนด์ ${b.label} (คลิกเพื่อถอด)`
@@ -669,14 +716,32 @@ export default function ChatAccessTab({ selectedBrandSlug = 'all' }: ChatAccessT
                                 <span>สิทธิ์ระบบ</span>
                               </span>
                             ) : (
-                              <button
-                                onClick={() => void handleRevoke(item.id)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
-                                title="ลบสิทธิ์"
-                              >
-                                <Trash2 size={13} />
-                                <span>{selectedBrandSlug !== 'all' ? 'ถอดจากแบรนด์' : 'ลบสิทธิ์'}</span>
-                              </button>
+                              <div className="inline-flex items-center justify-end gap-1">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openEditModal(item);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/30 text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
+                                  title="แก้ไขสิทธิ์"
+                                >
+                                  <Pencil size={12} />
+                                  <span>แก้ไข</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleRevoke(item.id);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs font-medium transition-all cursor-pointer whitespace-nowrap"
+                                  title="ลบสิทธิ์"
+                                >
+                                  <Trash2 size={13} />
+                                  <span>{selectedBrandSlug !== 'all' ? 'ถอดจากแบรนด์' : 'ลบสิทธิ์'}</span>
+                                </button>
+                              </div>
                             )}
                           </td>
                         </tr>
@@ -899,6 +964,175 @@ export default function ChatAccessTab({ selectedBrandSlug = 'all' }: ChatAccessT
                   className="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs hover:shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-all"
                 >
                   {saving ? 'กำลังเพิ่ม...' : `เพิ่มผู้มีสิทธิ์ (${selectedUserIds.length})`}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* ✏️ EDIT USER ACCESS MODAL */}
+      {/* ===================================================================== */}
+      {editingUser && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-xs p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditingUser(null);
+          }}
+        >
+          <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-xl w-full max-w-md shadow-xl overflow-hidden">
+            {/* Header */}
+            <div className="px-4 py-3.5 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <AvatarImg
+                  url={editingUser.userObj.avatar_url}
+                  name={editingUser.userObj.nickname || editingUser.userObj.first_name}
+                  size={34}
+                />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-zinc-100 truncate">
+                    {editingUser.userObj.first_name} {editingUser.userObj.last_name}{' '}
+                    {editingUser.userObj.nickname ? `(${editingUser.userObj.nickname})` : ''}
+                  </h3>
+                  <p className="text-[11px] text-slate-400 truncate">
+                    {editingUser.userObj.email}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingUser(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-4 space-y-4">
+              {/* Status */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200">
+                  สถานะการใช้งานแชท
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditEnabled(true)}
+                    className={`px-3 py-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                      editEnabled
+                        ? 'bg-emerald-50 border-emerald-500 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                        : 'border-slate-200 dark:border-zinc-700 text-slate-500 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${editEnabled ? 'bg-emerald-500' : 'bg-slate-300'}`} />
+                    <span>เปิดใช้งาน</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditEnabled(false)}
+                    className={`px-3 py-2 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                      !editEnabled
+                        ? 'bg-rose-50 border-rose-500 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
+                        : 'border-slate-200 dark:border-zinc-700 text-slate-500 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${!editEnabled ? 'bg-rose-500' : 'bg-slate-300'}`} />
+                    <span>ระงับสิทธิ์ชั่วคราว</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Brand Admin */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-zinc-200">
+                    แอดมินประจำแบรนด์ (เลือกได้หลายแบรนด์)
+                  </label>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setEditAdminBrands(brandOptions.map((b) => b.slug))}
+                      className="text-blue-600 hover:underline cursor-pointer"
+                    >
+                      เลือกทั้งหมด
+                    </button>
+                    <span className="text-slate-300">|</span>
+                    <button
+                      type="button"
+                      onClick={() => setEditAdminBrands([])}
+                      className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      ล้างทั้งหมด
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {brandOptions.map((b) => {
+                    const checked = editAdminBrands.includes(b.slug);
+                    return (
+                      <button
+                        key={b.slug}
+                        type="button"
+                        onClick={() =>
+                          setEditAdminBrands((prev) =>
+                            prev.includes(b.slug)
+                              ? prev.filter((x) => x !== b.slug)
+                              : [...prev, b.slug]
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-all"
+                        style={{
+                          background: checked ? b.bg : 'transparent',
+                          color: checked ? '#fff' : '#64748B',
+                          borderColor: checked ? b.bg : '#CBD5E1',
+                        }}
+                      >
+                        {checked && <Check size={12} />}
+                        <span>{b.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  {editAdminBrands.length > 0
+                    ? `เป็นแอดมินประจำแบรนด์ (${editAdminBrands.length} แบรนด์) — เห็นแชทและจัดการสิทธิ์ในแบรนด์ที่เลือกได้`
+                    : 'หากไม่เลือกแบรนด์ใด จะเป็นสิทธิ์พนักงานทั่วไป'}
+                </p>
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="px-4 py-3 bg-slate-50/70 dark:bg-zinc-950/40 border-t border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const id = editingUser.id;
+                  setEditingUser(null);
+                  await handleRevoke(id);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+              >
+                <Trash2 size={13} />
+                <span>{selectedBrandSlug !== 'all' ? 'ถอดจากแบรนด์' : 'ลบสิทธิ์'}</span>
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingUser(null)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-50 cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveEditUser}
+                  disabled={saving}
+                  className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  {saving ? 'กำลังบันทึก...' : 'บันทึกการแก้ไข'}
                 </button>
               </div>
             </div>
