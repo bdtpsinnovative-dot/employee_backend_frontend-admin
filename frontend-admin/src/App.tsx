@@ -145,6 +145,24 @@ export default function App() {
           {/* 🌟 จัดการซื้อ-ขาย (PI Record) เข้าถึงได้โดยไม่ต้องล็อกอิน (Public Access) */}
           <Route path="/pi-record" element={<PIRecord />} />
 
+          {/* Standalone Omnichannel Chat Settings (without HR Studio Sidebar/Topbar) */}
+          <Route
+            path="/chat-settings"
+            element={
+              <RequireAuth>
+                <ChatSettings />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/chat-settings/:tab"
+            element={
+              <RequireAuth>
+                <ChatSettings />
+              </RequireAuth>
+            }
+          />
+
           <Route
             path="/"
             element={
@@ -175,8 +193,6 @@ export default function App() {
             <Route path="download-app" element={<AppDownload />} />
             <Route path="inquiries" element={<ContactInquiries />} />
             <Route path="chat-inbox" element={<ChatInbox />} />
-            <Route path="chat-settings" element={<ChatSettings />} />
-            <Route path="chat-settings/:tab" element={<ChatSettings />} />
             <Route path="app-release" element={<AppReleaseManagement />} />
           </Route>
         </Routes>

@@ -1,5 +1,5 @@
 import { supabase } from '../lib/supabase';
-import type { ChatRoutingGroup, ChatCareGroup, ChatAccessUser, ChatChannel, User, ChatConversation, ChatSystemConfig, AgentWeightConfig } from '../types';
+import type { ChatRoutingGroup, ChatCareGroup, ChatAccessUser, ChatChannel, User, ChatConversation, ChatSystemConfig, AgentWeightConfig, BrandChatConfig, BrandMemberRule, ChatTagOption } from '../types';
 
 export const BRAND_OPTIONS = [
   { slug: 'all', label: '🌐 ทุกแบรนด์ (กลุ่มรวม / ค่าเริ่มต้น)' },
@@ -301,6 +301,7 @@ export function upsertExclusiveCareGroup(
     customerIds: string[];
     agentIds: string[];
     allowedBrands?: string[];
+    avatarUrl?: string;
     isAuto?: boolean;
     mergeCustomers?: boolean;
     mergeAgents?: boolean;
@@ -331,6 +332,7 @@ export function upsertExclusiveCareGroup(
           ? Array.from(new Set([...(g.agent_ids || []), ...target.agentIds]))
           : target.agentIds,
         allowed_brands: target.allowedBrands !== undefined ? target.allowedBrands : g.allowed_brands,
+        ...(target.avatarUrl !== undefined ? { avatar_url: target.avatarUrl } : {}),
         ...(target.isAuto !== undefined ? { is_auto: target.isAuto } : {}),
         updated_at: nowIso,
       };
@@ -345,6 +347,7 @@ export function upsertExclusiveCareGroup(
       customer_ids: target.customerIds,
       agent_ids: target.agentIds,
       allowed_brands: target.allowedBrands || [],
+      ...(target.avatarUrl !== undefined ? { avatar_url: target.avatarUrl } : {}),
       ...(target.isAuto !== undefined ? { is_auto: target.isAuto } : {}),
       created_at: nowIso,
       updated_at: nowIso,
@@ -643,6 +646,141 @@ export async function fetchRoutingWorkloadCounts(
   return { activeCounts, epochCounts, activeGroupCounts, epochGroupCounts };
 }
 
+/**
+ * Resolve effective per-brand config (falling back to global ChatSystemConfig when brand_configs[slug] is not yet customized).
+ */
+export const DEFAULT_LEAD_STAGE_TAGS: ChatTagOption[] = [
+  { label: 'Interest', color: '#2563EB' },
+  { label: 'Quality', color: '#D97706' },
+  { label: 'Closed', color: '#059669' },
+  { label: 'Error', color: '#DC2626' },
+];
+
+export const DEFAULT_CUSTOMER_TYPE_TAGS: ChatTagOption[] = [
+  { label: 'Homeowner', color: '#4F46E5' },
+  { label: 'Interior Designer', color: '#DB2777' },
+  { label: 'Architect', color: '#0D9488' },
+  { label: 'Turnkey', color: '#7C3AED' },
+  { label: 'Constructor', color: '#EA580C' },
+];
+
+export function getBrandTags(
+  systemConfig: ChatSystemConfig,
+  brandSlug?: string | null
+): { leadTags: ChatTagOption[]; customerTypeTags: ChatTagOption[] } {
+  const norm = normalizeBrandSlug(brandSlug);
+  const brandCfg = norm && systemConfig.brand_configs ? systemConfig.brand_configs[norm] : undefined;
+  const leadTags =
+    brandCfg?.lead_tags && brandCfg.lead_tags.length > 0
+      ? brandCfg.lead_tags
+      : systemConfig.lead_tags && systemConfig.lead_tags.length > 0
+      ? systemConfig.lead_tags
+      : DEFAULT_LEAD_STAGE_TAGS;
+  const customerTypeTags =
+    brandCfg?.customer_type_tags && brandCfg.customer_type_tags.length > 0
+      ? brandCfg.customer_type_tags
+      : systemConfig.customer_type_tags && systemConfig.customer_type_tags.length > 0
+      ? systemConfig.customer_type_tags
+      : DEFAULT_CUSTOMER_TYPE_TAGS;
+  return { leadTags, customerTypeTags };
+}
+
+export function getBrandChatConfig(
+  systemConfig: ChatSystemConfig,
+  brandSlug?: string | null
+): BrandChatConfig {
+  const norm = normalizeBrandSlug(brandSlug);
+  const existing = norm && systemConfig.brand_configs ? systemConfig.brand_configs[norm] : undefined;
+
+  const agentConfigs: Record<string, BrandMemberRule> = {};
+  Object.entries(systemConfig.agent_weights || {}).forEach(([uid, w]) => {
+    const allowed = (w.allowed_brands || []).map(normalizeBrandSlug).filter(Boolean);
+    const explicitlyInBrand = norm ? allowed.includes(norm) : false;
+    const activeAllBrands = allowed.length === 0 && !w.is_paused;
+    if (!norm || explicitlyInBrand || activeAllBrands) {
+      agentConfigs[uid] = {
+        weight: w.weight ?? 1,
+        pct: undefined,
+        order: undefined,
+        quota_per_round: 1,
+        max_active_chats: w.max_active_chats ?? 0,
+        is_paused: w.is_paused ?? false,
+      };
+    }
+  });
+
+  const groupConfigs: Record<string, BrandMemberRule> = {};
+  Object.entries(systemConfig.group_weights || {}).forEach(([gid, w]) => {
+    const allowed = (w.allowed_brands || []).map(normalizeBrandSlug).filter(Boolean);
+    const matchesBrand = !norm || allowed.length === 0 || allowed.includes(norm);
+    if (matchesBrand) {
+      groupConfigs[gid] = {
+        weight: w.weight ?? 1,
+        pct: undefined,
+        order: undefined,
+        quota_per_round: 1,
+        max_active_chats: w.max_active_chats ?? 0,
+        is_paused: w.is_paused ?? false,
+      };
+    }
+  });
+
+  const base: BrandChatConfig = {
+    reply_policy: systemConfig.reply_policy || 'everyone',
+    visibility_policy: systemConfig.visibility_policy || 'all',
+    auto_assign_first_responder: systemConfig.auto_assign_first_responder ?? true,
+    auto_routing_enabled: systemConfig.auto_routing_enabled ?? true,
+    routing_target_mode: systemConfig.routing_target_mode === 'groups' ? 'groups' : 'agents',
+    rotation_style: 'ratio_number',
+    routing_working_hours_only: systemConfig.routing_working_hours_only ?? false,
+    working_hours_start: systemConfig.working_hours_start || '08:30',
+    working_hours_end: systemConfig.working_hours_end || '18:00',
+    agent_configs: agentConfigs,
+    group_configs: groupConfigs,
+  };
+
+  if (!existing) return base;
+  return {
+    ...base,
+    ...existing,
+    agent_configs: existing.agent_configs || base.agent_configs,
+    group_configs: existing.group_configs || base.group_configs,
+  };
+}
+
+function pickByQueueQuota<T extends { id: string }>(
+  candidates: T[],
+  rulesMap: Record<string, BrandMemberRule>,
+  epochCounts: Record<string, number>,
+  activeCounts: Record<string, number>
+): T | null {
+  const available = candidates.filter((item) => {
+    const rule = rulesMap[item.id];
+    if (rule?.is_paused) return false;
+    const maxActive = rule?.max_active_chats ?? 0;
+    if (maxActive > 0 && (activeCounts[item.id] || 0) >= maxActive) return false;
+    return true;
+  });
+  if (available.length === 0) return null;
+
+  const sorted = [...available].sort(
+    (a, b) => (rulesMap[a.id]?.order ?? 999) - (rulesMap[b.id]?.order ?? 999)
+  );
+
+  let best = sorted[0];
+  let bestRounds = Infinity;
+  for (const item of sorted) {
+    const quota = Math.max(1, rulesMap[item.id]?.quota_per_round ?? 1);
+    const count = epochCounts[item.id] || 0;
+    const completedRounds = Math.floor(count / quota);
+    if (completedRounds < bestRounds) {
+      bestRounds = completedRounds;
+      best = item;
+    }
+  }
+  return best;
+}
+
 // Generic deficit-based weighted percentage selector shared by both agent & care-group routing
 export function pickByDeficit<T extends { id: string }>(
   eligible: T[],
@@ -706,6 +844,33 @@ export function pickDeficitAgent(
   brand?: string | null
 ): User | null {
   const weightsMap = systemConfig?.agent_weights || {};
+  const normBrand = brand ? normalizeBrandSlug(brand) : '';
+  const brandCfg = normBrand && systemConfig?.brand_configs ? systemConfig.brand_configs[normBrand] : undefined;
+
+  if (brandCfg) {
+    if (!brandCfg.auto_routing_enabled || brandCfg.routing_target_mode === 'manual') return null;
+    const rulesMap = brandCfg.agent_configs || {};
+    const eligible = candidateUsers.filter((u) => {
+      if (u.status && u.status !== 'active') return false;
+      const rule = rulesMap[u.id];
+      if (!rule || rule.is_paused) return false;
+      return true;
+    });
+    if (brandCfg.rotation_style === 'queue_quota') {
+      return pickByQueueQuota(eligible, rulesMap, epochCounts, activeCounts);
+    }
+    const effectiveWeights: Record<string, AgentWeightConfig> = {};
+    eligible.forEach((u) => {
+      const r = rulesMap[u.id];
+      effectiveWeights[u.id] = {
+        weight: brandCfg.rotation_style === 'percentage' ? Math.max(0, r.pct ?? r.weight ?? 0) : Math.max(1, r.weight ?? 1),
+        max_active_chats: r.max_active_chats ?? 0,
+        is_paused: r.is_paused,
+      };
+    });
+    return pickByDeficit(eligible, effectiveWeights, epochCounts, activeCounts);
+  }
+
   const activeUsers = candidateUsers.filter((u) => {
     if (u.status && u.status !== 'active') return false;
     if (brand !== undefined && !isBrandAllowed(weightsMap[u.id]?.allowed_brands, brand)) return false;

@@ -1,22 +1,21 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
-type ChatSettingsTab = 'channels' | 'routing' | 'system' | 'access' | 'analytics';
+type ChatSettingsTab = 'channels' | 'system' | 'analytics';
 
 const TAB_TO_URL_SLUG: Record<ChatSettingsTab, string> = {
   channels: 'channels',
-  routing: 'groups',
   system: 'system',
-  access: 'access',
   analytics: 'analytics',
 };
 
 const URL_SLUG_TO_TAB: Record<string, ChatSettingsTab> = {
   channels: 'channels',
-  groups: 'routing',
-  routing: 'routing',
+  groups: 'system',
+  routing: 'system',
+  team: 'system',
+  access: 'system',
   system: 'system',
-  access: 'access',
   analytics: 'analytics',
   summary: 'analytics',
 };
@@ -29,16 +28,14 @@ import {
   RefreshCw,
   Radio,
   X,
-  Users,
-  Shield,
-  Sliders,
+  Settings,
   BarChart3,
+  ArrowLeft,
 } from 'lucide-react';
-import ChatRoutingTab from '../components/chat/ChatRoutingTab';
-import ChatAccessTab from '../components/chat/ChatAccessTab';
 import ChatSystemConfigTab from '../components/chat/ChatSystemConfigTab';
 import ChatAnalyticsTab from '../components/chat/ChatAnalyticsTab';
 import { supabase } from '../lib/supabase';
+import { fetchMe } from '../services/adminApi';
 import type { ChatChannel } from '../types';
 
 // ==========================================
@@ -109,18 +106,35 @@ export default function ChatSettings() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
 
+  // Redirect non-admin users away from standalone ChatSettings
+  useEffect(() => {
+    fetchMe()
+      .then((me) => {
+        if (me && me.role !== 'admin') {
+          navigate('/history', { replace: true });
+        }
+      })
+      .catch(() => {});
+  }, [navigate]);
+
   const rawTab = (paramTab || searchParams.get('tab') || '').toLowerCase().trim();
   const activeTab: ChatSettingsTab = URL_SLUG_TO_TAB[rawTab] || 'channels';
   const expectedSlug = TAB_TO_URL_SLUG[activeTab];
 
   useEffect(() => {
-    if (!paramTab || paramTab.toLowerCase() !== expectedSlug) {
+    const needsSlugRedirect = !paramTab || paramTab.toLowerCase() !== expectedSlug;
+    const isLegacyGroupSlug = rawTab === 'groups' || rawTab === 'routing' || rawTab === 'team';
+    const isLegacyAccessSlug = rawTab === 'access';
+    if (needsSlugRedirect || isLegacyGroupSlug || isLegacyAccessSlug) {
       const preserved = new URLSearchParams(searchParams);
       preserved.delete('tab');
+      preserved.delete('sub');
+      if (isLegacyAccessSlug) preserved.set('section', 'access');
+      else if (isLegacyGroupSlug && !preserved.get('section')) preserved.set('section', 'groups');
       const qs = preserved.toString();
       navigate(`/chat-settings/${expectedSlug}${qs ? `?${qs}` : ''}`, { replace: true });
     }
-  }, [paramTab, expectedSlug, navigate, searchParams]);
+  }, [paramTab, expectedSlug, rawTab, navigate, searchParams]);
 
   const setActiveTab = useCallback(
     (nextTab: ChatSettingsTab) => {
@@ -145,6 +159,7 @@ export default function ChatSettings() {
   const [formChannelToken, setFormChannelToken] = useState('');
   const [formIsActive, setFormIsActive] = useState(true);
   const [formSaving, setFormSaving] = useState(false);
+  const [fetchingIg, setFetchingIg] = useState(false);
   const [formError, setFormError] = useState('');
 
   // Fetch Channels
@@ -256,6 +271,59 @@ export default function ChatSettings() {
     setShowChannelModal(true);
   };
 
+  const linkedFbForForm = channels.find(
+    (c) => c.brand_slug === formBrandSlug && c.platform === 'facebook' && c.channel_id && c.channel_access_token
+  );
+
+  const handleAutoDetectInstagram = async () => {
+    if (!linkedFbForForm?.channel_id || !linkedFbForForm?.channel_access_token) {
+      setFormError('แบรนด์นี้ยังไม่ได้เชื่อมต่อ Facebook Page (หรือยังไม่มี Page ID / Token)');
+      return;
+    }
+    try {
+      setFetchingIg(true);
+      setFormError('');
+      const tokenParam = encodeURIComponent(linkedFbForForm.channel_access_token);
+      const fieldsParam = 'instagram_business_account{id,username,name},connected_instagram_account{id,username,name}';
+
+      // ลองเรียก /me ก่อน (ใช้ Page Access Token โดยตรง มักผ่านได้โดยไม่ติด Page Public Metadata Access)
+      let res = await fetch(`https://graph.facebook.com/v21.0/me?fields=${fieldsParam}&access_token=${tokenParam}`);
+      let json = await res.json();
+
+      if ((!res.ok || json.error || (!json?.instagram_business_account && !json?.connected_instagram_account)) && linkedFbForForm.channel_id) {
+        res = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(linkedFbForForm.channel_id)}?fields=${fieldsParam}&access_token=${tokenParam}`
+        );
+        json = await res.json();
+      }
+
+      if (!res.ok || json.error) {
+        const rawMsg: string = json?.error?.message || '';
+        if (rawMsg.includes('pages_read_engagement') || rawMsg.includes('(#100)')) {
+          throw new Error(
+            'Token ของ Facebook Page นี้ยังไม่มีสิทธิ์ pages_read_engagement / instagram_basic ทำให้ดึงข้อมูล IG อัตโนมัติไม่ได้ — สามารถกดปุ่ม "ใช้ Token จาก Facebook" ด้านล่างแล้วกรอก Instagram Account ID เองได้เลย หรือสร้าง Token ใหม่ใน Meta Developer โดยเพิ่มสิทธิ์ pages_read_engagement + instagram_basic'
+          );
+        }
+        throw new Error(rawMsg || 'ดึงข้อมูลจาก Meta Graph API ไม่สำเร็จ');
+      }
+
+      const ig = json?.instagram_business_account || json?.connected_instagram_account;
+      if (!ig?.id) {
+        throw new Error('เพจ Facebook นี้ยังไม่ได้ผูกกับบัญชี Instagram Business (หรือ Token ยังไม่มีสิทธิ์ instagram_basic)');
+      }
+      setFormChannelId(ig.id);
+      setFormAccountHandle(ig.username ? `@${ig.username}` : ig.name || '');
+      setFormChannelToken(linkedFbForForm.channel_access_token);
+      if (linkedFbForForm.channel_secret && !formChannelSecret) {
+        setFormChannelSecret(linkedFbForForm.channel_secret);
+      }
+    } catch (err: any) {
+      setFormError(err.message || 'ไม่สามารถดึงข้อมูล Instagram อัตโนมัติได้');
+    } finally {
+      setFetchingIg(false);
+    }
+  };
+
   // Save Channel
   const handleSaveChannel = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -339,13 +407,22 @@ export default function ChatSettings() {
   };
 
   return (
-    <div className="w-full px-3 py-3 md:px-6 space-y-3.5">
-      {/* ================= COMPACT UNIFIED TOP BAR ================= */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-slate-200/80 dark:border-zinc-800">
-        {/* Left: Title + Tabs in one compact flow */}
+    <div className="min-h-screen bg-slate-50 dark:bg-zinc-950">
+      {/* ================= STANDALONE STICKY TOP BAR ================= */}
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-sm border-b border-slate-200/80 dark:border-zinc-800">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        {/* Left: Back + Title + Tabs in one compact flow */}
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/dashboard"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-[11px] font-bold text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white hover:border-slate-300 transition-all shrink-0"
+            title="กลับไปหน้าหลัก HR Studio"
+          >
+            <ArrowLeft size={13} />
+            <span>HR Studio</span>
+          </Link>
           <div className="flex items-center gap-1.5 pr-2 sm:border-r border-slate-200 dark:border-zinc-800">
-            <h1 className="text-sm sm:text-base font-black text-slate-900 dark:text-zinc-100 tracking-tight shrink-0">
+            <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-zinc-100 tracking-tight shrink-0">
               ตั้งค่าระบบแชท
             </h1>
             <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600 bg-blue-50 dark:bg-blue-900/30 px-1.5 py-0.2 rounded border border-blue-100 dark:border-blue-900/40">
@@ -371,15 +448,11 @@ export default function ChatSettings() {
             </button>
 
             <button
-              onClick={() => setActiveTab('routing')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                activeTab === 'routing'
-                  ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-2xs'
-                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
+              onClick={() => setActiveTab('analytics')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${activeTab === 'analytics' ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-2xs' : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'}`}
             >
-              <Users size={13} className={activeTab === 'routing' ? 'text-blue-600' : ''} />
-              <span>กลุ่ม & รายบุคคล</span>
+              <BarChart3 size={13} className={activeTab === 'analytics' ? 'text-blue-600' : ''} />
+              <span>สรุปผลการตอบ</span>
             </button>
 
             <button
@@ -390,28 +463,8 @@ export default function ChatSettings() {
                   : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <Sliders size={13} className={activeTab === 'system' ? 'text-blue-600' : ''} />
-              <span>ตั้งค่าระบบ & สัดส่วนการสุ่ม</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('access')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                activeTab === 'access'
-                  ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-2xs'
-                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Shield size={13} className={activeTab === 'access' ? 'text-blue-600' : ''} />
-              <span>สิทธิ์เข้าใช้งาน</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('analytics')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${activeTab === 'analytics' ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-2xs' : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'}`}
-            >
-              <BarChart3 size={13} className={activeTab === 'analytics' ? 'text-blue-600' : ''} />
-              <span>สรุปผลการตอบ</span>
+              <Settings size={13} className={activeTab === 'system' ? 'text-blue-600' : ''} />
+              <span>ตั้งค่า</span>
             </button>
           </div>
         </div>
@@ -436,8 +489,10 @@ export default function ChatSettings() {
             </button>
           )}
         </div>
-      </div>
+        </div>
+      </header>
 
+      <main className="max-w-[1440px] mx-auto px-4 sm:px-6 py-4 space-y-4">
       {/* ================= TAB 1: CHANNELS ================= */}
       {activeTab === 'channels' && (
         loading ? (
@@ -486,6 +541,8 @@ export default function ChatSettings() {
             return (
               <div
                 key={group.brand_slug}
+                onClick={() => navigate(`/chat-settings/system?brand=${encodeURIComponent(group.brand_slug)}`)}
+                className="hover:border-blue-400 hover:shadow-xs"
                 style={{
                   background: 'var(--surface)',
                   border: '1px solid var(--border)',
@@ -496,7 +553,8 @@ export default function ChatSettings() {
                   justifyContent: 'space-between',
                   flexWrap: 'wrap',
                   gap: '16px',
-                  transition: 'border-color 0.15s ease',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
                 }}
               >
                 {/* Left: Brand Identity */}
@@ -553,7 +611,7 @@ export default function ChatSettings() {
                       </span>
                     </div>
                     <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '2px', display: 'block' }}>
-                      คลิกไอคอนช่องทางด้านขวาเพื่อเปิดตั้งค่า
+                      คลิกที่แบรนด์เพื่อเข้าหน้าตั้งค่าแบรนด์นี้ หรือคลิกไอคอนด้านขวาเพื่อแก้ช่องทาง
                     </span>
                   </div>
                 </div>
@@ -562,7 +620,7 @@ export default function ChatSettings() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                   {/* 🟢 LINE Icon Button */}
                   <button
-                    onClick={() => handleOpenPlatformModal(group, 'line')}
+                    onClick={(e) => { e.stopPropagation(); handleOpenPlatformModal(group, 'line'); }}
                     title={hasLine ? `LINE: ${group.channels.line?.account_handle || 'เชื่อมต่อแล้ว'} (คลิกเพื่อแก้ไข)` : 'คลิกเพื่อเชื่อมต่อ LINE OA'}
                     style={{
                       height: '40px',
@@ -600,7 +658,7 @@ export default function ChatSettings() {
 
                   {/* 🔵 Facebook Icon Button */}
                   <button
-                    onClick={() => handleOpenPlatformModal(group, 'facebook')}
+                    onClick={(e) => { e.stopPropagation(); handleOpenPlatformModal(group, 'facebook'); }}
                     title={hasFb ? `Facebook: ${group.channels.facebook?.account_handle || 'เชื่อมต่อแล้ว'} (คลิกเพื่อแก้ไข)` : 'คลิกเพื่อเชื่อมต่อ Facebook เพจ'}
                     style={{
                       height: '40px',
@@ -638,7 +696,7 @@ export default function ChatSettings() {
 
                   {/* 🟣 Instagram Icon Button */}
                   <button
-                    onClick={() => handleOpenPlatformModal(group, 'instagram')}
+                    onClick={(e) => { e.stopPropagation(); handleOpenPlatformModal(group, 'instagram'); }}
                     title={hasIg ? `Instagram: ${group.channels.instagram?.account_handle || 'เชื่อมต่อแล้ว'} (คลิกเพื่อแก้ไข)` : 'คลิกเพื่อเชื่อมต่อ Instagram (IG)'}
                     style={{
                       height: '40px',
@@ -673,6 +731,19 @@ export default function ChatSettings() {
                       </span>
                     )}
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      navigate(`/chat-settings/system?brand=${encodeURIComponent(group.brand_slug)}`);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 h-10 rounded-[10px] border border-blue-200 dark:border-blue-800/60 bg-blue-50/70 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-xs font-bold cursor-pointer transition-all"
+                    title={`ตั้งค่าแบรนด์ ${group.brand_name}`}
+                  >
+                    <Settings size={13} />
+                    <span>ตั้งค่า</span>
+                  </button>
                 </div>
               </div>
             );
@@ -680,17 +751,19 @@ export default function ChatSettings() {
         </div>
       ))}
 
-      {/* ================= TAB 2: ROUTING & RANDOM ASSIGNMENT ================= */}
-      {activeTab === 'routing' && <ChatRoutingTab onNavigateToAccess={() => setActiveTab('access')} />}
+      {/* ================= TAB 2: ANALYTICS ================= */}
 
       {/* ================= TAB 3: SYSTEM CONFIG & AGENT RATIOS ================= */}
-      {activeTab === 'system' && <ChatSystemConfigTab onNavigateToAccess={() => setActiveTab('access')} onNavigateToGroups={() => setActiveTab('routing')} />}
+      {activeTab === 'system' && (
+        <ChatSystemConfigTab
+          onNavigateToAccess={() => navigate('/chat-settings/system?section=access')}
+          onNavigateToGroups={() => navigate('/chat-settings/system?section=groups')}
+        />
+      )}
 
-      {/* ================= TAB 4: ACCESS PERMISSIONS ================= */}
-      {activeTab === 'access' && <ChatAccessTab />}
-
-      {/* ================= TAB 5: RESPONSE ANALYTICS & QA ================= */}
+      {/* ================= TAB 4: RESPONSE ANALYTICS & QA ================= */}
       {activeTab === 'analytics' && <ChatAnalyticsTab />}
+      </main>
 
       {/* ================= MODAL: CHANNEL DETAILS & SETTINGS ================= */}
       {showChannelModal && (
@@ -875,6 +948,41 @@ export default function ChatSettings() {
                           </div>
                         );
                       })}
+                    </div>
+                  </div>
+                )}
+
+                {formPlatform === 'instagram' && linkedFbForForm && (
+                  <div className="p-3 rounded-lg border border-pink-200 dark:border-pink-900/60 bg-pink-50/70 dark:bg-pink-950/20 flex items-center justify-between gap-3 flex-wrap">
+                    <div className="text-xs text-pink-900 dark:text-pink-200">
+                      <div className="font-semibold">เชื่อมผ่าน Facebook Page: {linkedFbForForm.account_handle || linkedFbForForm.channel_id}</div>
+                      <div className="text-[11px] opacity-80">ดึง IG Business Account ID &amp; Token อัตโนมัติ หรือคัดลอก Token จาก Facebook Page</div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                      {linkedFbForForm.channel_access_token && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFormChannelToken(linkedFbForForm.channel_access_token);
+                            if (linkedFbForForm.channel_secret && !formChannelSecret) {
+                              setFormChannelSecret(linkedFbForForm.channel_secret);
+                            }
+                            setFormError('');
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-pink-300 dark:border-pink-800 bg-white dark:bg-slate-900 text-pink-700 dark:text-pink-300 text-xs font-semibold cursor-pointer hover:bg-pink-100/60"
+                        >
+                          ใช้ Token จาก Facebook
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleAutoDetectInstagram()}
+                        disabled={fetchingIg}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-pink-600 hover:bg-pink-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw size={12} className={fetchingIg ? 'animate-spin' : ''} />
+                        <span>{fetchingIg ? 'กำลังดึง...' : 'ดึง IG จาก Facebook Page'}</span>
+                      </button>
                     </div>
                   </div>
                 )}

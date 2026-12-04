@@ -440,6 +440,7 @@ export interface ChatRoutingGroup {
 export interface ChatCareGroup {
   id: string;
   name: string;
+  avatar_url?: string;
   customer_ids: string[];
   agent_ids: string[];
   allowed_brands?: string[]; // empty or omitted = all brands allowed
@@ -462,6 +463,39 @@ export interface AgentWeightConfig {
   allowed_brands?: string[]; // empty or omitted = all brands allowed
 }
 
+export type RotationStyle = 'ratio_number' | 'percentage' | 'queue_quota';
+
+export interface ChatTagOption {
+  label: string;
+  color: string;
+  desc?: string;
+}
+
+export interface BrandMemberRule {
+  weight: number;
+  pct?: number;
+  order?: number;
+  quota_per_round?: number;
+  max_active_chats: number;
+  is_paused: boolean;
+}
+
+export interface BrandChatConfig {
+  reply_policy: 'everyone' | 'assigned_only';
+  visibility_policy: 'all' | 'mine_and_unassigned' | 'mine_only';
+  auto_assign_first_responder: boolean;
+  auto_routing_enabled: boolean;
+  routing_target_mode: 'manual' | 'agents' | 'groups';
+  rotation_style: RotationStyle;
+  routing_working_hours_only: boolean;
+  working_hours_start: string;
+  working_hours_end: string;
+  agent_configs: Record<string, BrandMemberRule>;
+  group_configs: Record<string, BrandMemberRule>;
+  lead_tags?: ChatTagOption[];
+  customer_type_tags?: ChatTagOption[];
+}
+
 export interface ChatSystemConfig {
   reply_policy: 'everyone' | 'assigned_only';
   visibility_policy?: 'all' | 'mine_and_unassigned' | 'mine_only';
@@ -475,6 +509,9 @@ export interface ChatSystemConfig {
   routing_epoch_at?: string | null; // ISO timestamp for % deficit balancing window
   agent_weights: Record<string, AgentWeightConfig>;
   group_weights?: Record<string, AgentWeightConfig>;
+  brand_configs?: Record<string, BrandChatConfig>;
+  lead_tags?: ChatTagOption[];
+  customer_type_tags?: ChatTagOption[];
 }
 
 

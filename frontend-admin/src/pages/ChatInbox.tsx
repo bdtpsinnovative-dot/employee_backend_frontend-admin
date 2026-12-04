@@ -51,6 +51,8 @@ import {
   pickAgentFromGroup,
   saveChatRoutingGroups,
   fetchChatSystemConfig,
+  getBrandChatConfig,
+  getBrandTags,
   fetchRoutingWorkloadCounts,
   pickDeficitAgent,
   pickDeficitCareGroup,
@@ -78,14 +80,6 @@ const LEAD_STAGE_TAGS = [
   { value: 'Quality', color: '#D97706' },
   { value: 'Closed', color: '#059669' },
   { value: 'Error', color: '#DC2626' },
-] as const;
-
-const CUSTOMER_TYPE_TAGS = [
-  'Homeowner',
-  'Interior Designer',
-  'Architect',
-  'Turnkey',
-  'Constructor',
 ] as const;
 
 const CUSTOMER_TYPE_COLORS: Record<string, string> = {
@@ -701,7 +695,8 @@ export default function ChatInbox() {
         last_message_at: new Date().toISOString(),
         status: 'active',
       };
-      if (systemConfig.auto_assign_first_responder && !selectedConv.assigned_to && currentUser) {
+      const convBrandCfg = getBrandChatConfig(systemConfig, selectedConv.brand);
+      if (convBrandCfg.auto_assign_first_responder && !selectedConv.assigned_to && currentUser) {
         convUpdate.assigned_to = currentUser.id;
         convUpdate.assigned_name = senderName;
       }
@@ -1430,8 +1425,12 @@ export default function ChatInbox() {
     if (myAllowedBrands && myAllowedBrands.length > 0 && !isMine && !isBrandAllowed(myAllowedBrands, c.brand)) {
       return false;
     }
-    if (effectiveVisibilityPolicy === 'mine_only') return isMine;
-    if (effectiveVisibilityPolicy === 'mine_and_unassigned') {
+    const visPolicy =
+      !currentUser || currentUser.role === 'admin'
+        ? 'all'
+        : getBrandChatConfig(systemConfig, c.brand).visibility_policy || 'all';
+    if (visPolicy === 'mine_only') return isMine;
+    if (visPolicy === 'mine_and_unassigned') {
       return isMine || isConversationUnassigned(c);
     }
     return true;
@@ -2089,10 +2088,13 @@ export default function ChatInbox() {
                   : isIg
                   ? 'Instagram Direct'
                   : 'Facebook Messenger';
+                const convTagSet = getBrandTags(systemConfig, conv.brand);
                 const rowStageColor = conv.metadata?.lead_tag
-                  ? LEAD_STAGE_TAGS.find((t) => t.value === conv.metadata?.lead_tag)?.color
+                  ? convTagSet.leadTags.find((t) => t.label === conv.metadata?.lead_tag)?.color ||
+                    LEAD_STAGE_TAGS.find((t) => t.value === conv.metadata?.lead_tag)?.color
                   : conv.metadata?.customer_type_tag
-                  ? CUSTOMER_TYPE_COLORS[conv.metadata.customer_type_tag]
+                  ? convTagSet.customerTypeTags.find((t) => t.label === conv.metadata?.customer_type_tag)?.color ||
+                    CUSTOMER_TYPE_COLORS[conv.metadata.customer_type_tag]
                   : undefined;
 
                 return (
@@ -2432,7 +2434,10 @@ export default function ChatInbox() {
                         {(conv.metadata?.lead_tag || conv.metadata?.customer_type_tag) && (
                           <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', marginTop: '4px' }}>
                             {conv.metadata?.lead_tag && (() => {
-                              const stageColor = LEAD_STAGE_TAGS.find((t) => t.value === conv.metadata?.lead_tag)?.color || '#475569';
+                              const stageColor =
+                                convTagSet.leadTags.find((t) => t.label === conv.metadata?.lead_tag)?.color ||
+                                LEAD_STAGE_TAGS.find((t) => t.value === conv.metadata?.lead_tag)?.color ||
+                                '#475569';
                               return (
                                 <span
                                   style={{
@@ -2451,7 +2456,10 @@ export default function ChatInbox() {
                               );
                             })()}
                             {conv.metadata?.customer_type_tag && (() => {
-                              const typeColor = CUSTOMER_TYPE_COLORS[conv.metadata.customer_type_tag] || '#475569';
+                              const typeColor =
+                                convTagSet.customerTypeTags.find((t) => t.label === conv.metadata?.customer_type_tag)?.color ||
+                                CUSTOMER_TYPE_COLORS[conv.metadata.customer_type_tag] ||
+                                '#475569';
                               return (
                                 <span
                                   style={{
@@ -3635,14 +3643,15 @@ export default function ChatInbox() {
 
                   <span style={{ width: '1px', height: '16px', background: 'var(--border)', margin: '0 2px', flexShrink: 0 }} />
 
-                  {/* Lead Stage (Expanded) */}
-                  {LEAD_STAGE_TAGS.map((tag) => {
-                    const active = selectedLeadTag === tag.value;
+                  {/* Lead Stage (Expanded, per-brand customizable) */}
+                  {getBrandTags(systemConfig, selectedConv?.brand).leadTags.map((tag) => {
+                    const active = selectedLeadTag === tag.label;
                     return (
                       <button
-                        key={tag.value}
+                        key={tag.label}
                         type="button"
-                        onClick={() => void handleToggleConversationTag('lead_tag', tag.value)}
+                        onClick={() => void handleToggleConversationTag('lead_tag', tag.label)}
+                        title={tag.desc}
                         style={{
                           padding: '2px 10px',
                           borderRadius: '14px',
@@ -3656,18 +3665,19 @@ export default function ChatInbox() {
                           flexShrink: 0,
                         }}
                       >
-                        {tag.value}
+                        {tag.label}
                       </button>
                     );
                   })}
 
                   <span style={{ width: '1px', height: '16px', background: 'var(--border)', margin: '0 2px', flexShrink: 0 }} />
 
-                  {/* Customer Type (Expanded) */}
-                  {CUSTOMER_TYPE_TAGS.map((typeLabel) => {
+                  {/* Customer Type (Expanded, per-brand customizable) */}
+                  {getBrandTags(systemConfig, selectedConv?.brand).customerTypeTags.map((typeObj) => {
+                    const typeLabel = typeObj.label;
                     const active = selectedCustomerType === typeLabel;
                     const isSuggested = prediction?.predicted === typeLabel && !selectedCustomerType;
-                    const typeColor = CUSTOMER_TYPE_COLORS[typeLabel] || '#475569';
+                    const typeColor = typeObj.color || '#475569';
                     return (
                       <button
                         key={typeLabel}
@@ -3721,7 +3731,8 @@ export default function ChatInbox() {
                   return false;
                 }
 
-                if (systemConfig.reply_policy === 'everyone') return true;
+                const convBrandCfg = getBrandChatConfig(systemConfig, selectedConv.brand);
+                if (convBrandCfg.reply_policy === 'everyone') return true;
                 if (isAssignedExplicitly) return true;
                 if (!selectedConv.assigned_to && !selectedConv.metadata?.assigned_group_id) return true;
 

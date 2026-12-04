@@ -1,24 +1,25 @@
-import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  ShieldCheck,
   Lock,
   Globe,
-  Clock,
-  Sliders,
   Check,
   RefreshCw,
   Save,
-  Pause,
-  Play,
-  RotateCcw,
-  UserPlus,
-  Users,
   Dices,
+  Settings,
+  Tag,
+  Shield,
+  Plus,
+  X,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { fetchUsers } from '../../services/adminApi';
 import {
   fetchChatSystemConfig,
+  getBrandChatConfig,
+  getBrandTags,
+  DEFAULT_LEAD_STAGE_TAGS,
+  DEFAULT_CUSTOMER_TYPE_TAGS,
   saveChatSystemConfig,
   fetchChatAccessUsers,
   fetchChatCareGroups,
@@ -33,11 +34,13 @@ import {
   DEFAULT_CHAT_SYSTEM_CONFIG,
 } from '../../services/chatRoutingService';
 import type { DetectedAutoCareGroup } from '../../services/chatRoutingService';
-import type { ChatSystemConfig, User, ChatAccessUser, ChatCareGroup, ChatChannel, AgentWeightConfig } from '../../types';
+import type { BrandChatConfig, ChatSystemConfig, User, ChatAccessUser, ChatCareGroup, ChatChannel, AgentWeightConfig } from '../../types';
 import { avatarUrl } from '../tasks/taskUtils';
 import ChatDistributionModal from './ChatDistributionModal';
 import ChatRedistributeModal from './ChatRedistributeModal';
-import BrandLockSelector from './BrandLockSelector';
+import ChatAccessTab from './ChatAccessTab';
+import ChatRoutingTab from './ChatRoutingTab';
+import BrandRotationPanel from './BrandRotationPanel';
 import { useQueryParams } from '../../utils/urlParams';
 
 function StaffAvatar({ url, name, size = 32 }: { url?: string | null; name: string; size?: number }) {
@@ -81,7 +84,7 @@ interface ChatSystemConfigTabProps {
   onNavigateToGroups?: () => void;
 }
 
-export default function ChatSystemConfigTab({ onNavigateToAccess, onNavigateToGroups }: ChatSystemConfigTabProps) {
+export default function ChatSystemConfigTab({ onNavigateToAccess: _onNavigateToAccess, onNavigateToGroups: _onNavigateToGroups }: ChatSystemConfigTabProps) {
   const [config, setConfig] = useState<ChatSystemConfig>(DEFAULT_CHAT_SYSTEM_CONFIG);
   const [initialWeightsKey, setInitialWeightsKey] = useState<string>('');
   const [initialGroupWeightsKey, setInitialGroupWeightsKey] = useState<string>('');
@@ -104,7 +107,31 @@ export default function ChatSystemConfigTab({ onNavigateToAccess, onNavigateToGr
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
-  const { patchParams, getEnumParam } = useQueryParams();
+  const { patchParams, getParam, getEnumParam } = useQueryParams();
+  const rawBrandParam = getParam('brand', 'all') || 'all';
+  const selectedBrandSlug = rawBrandParam === 'all' ? 'all' : normalizeBrandSlug(rawBrandParam);
+  const [showAddToBrandModal, setShowAddToBrandModal] = useState(false);
+  const [tagModalGroup, setTagModalGroup] = useState<'lead' | 'customer' | null>(null);
+  const [modalTagLabel, setModalTagLabel] = useState('');
+  const [modalTagColor, setModalTagColor] = useState('#2563EB');
+  const [modalTagDesc, setModalTagDesc] = useState('');
+  const rawSectionParam = getParam('section', 'routing');
+  const settingsSection = (
+    ['general', 'routing', 'tags', 'access'] as const
+  ).includes(rawSectionParam as any)
+    ? (rawSectionParam as 'general' | 'routing' | 'tags' | 'access')
+    : rawSectionParam === 'reply'
+    ? 'general'
+    : rawSectionParam === 'groups'
+    ? 'access'
+    : 'routing';
+  const [accessSubTab, setAccessSubTab] = useState<'users' | 'groups'>(
+    rawSectionParam === 'groups' ? 'groups' : 'users'
+  );
+  const setSettingsSection = useCallback(
+    (val: 'general' | 'routing' | 'tags' | 'access') => patchParams({ section: val === 'routing' ? null : val }),
+    [patchParams]
+  );
   const ratioSubTab = getEnumParam('sub', ['agents', 'groups'] as const, 'agents');
   const setRatioSubTab = useCallback(
     (val: 'agents' | 'groups') => patchParams({ sub: val === 'agents' ? null : val }),
@@ -176,42 +203,6 @@ export default function ChatSystemConfigTab({ onNavigateToAccess, onNavigateToGr
   // Saved care groups (named + promoted auto-groups) + unsaved auto-groups
   const eligibleCareGroups = careGroups.filter((g) => hasActiveMember(g.agent_ids));
   const eligibleAutoGroups = detectedAutoGroups.filter((a) => hasActiveMember(a.agentIds));
-
-  interface CombinedGroupItem {
-    id: string;
-    name: string;
-    agentIds: string[];
-    customerIds: string[];
-    allowedBrands: string[];
-    isAuto: boolean;
-    isUnsavedAuto: boolean;
-  }
-
-  const combinedGroupItems: CombinedGroupItem[] = [
-    ...eligibleCareGroups.map((g) => ({
-      id: g.id,
-      name: g.name,
-      agentIds: g.agent_ids || [],
-      customerIds: g.customer_ids || [],
-      allowedBrands: g.allowed_brands || [],
-      isAuto: Boolean(g.is_auto),
-      isUnsavedAuto: false,
-    })),
-    ...eligibleAutoGroups.map((a) => ({
-      id: a.id,
-      name: a.defaultName,
-      agentIds: a.agentIds,
-      customerIds: a.customerIds,
-      allowedBrands: config.group_weights?.[a.id]?.allowed_brands || [],
-      isAuto: true,
-      isUnsavedAuto: true,
-    })),
-  ];
-
-  const isGroupPausedInDraft = (item: Pick<CombinedGroupItem, 'id' | 'isUnsavedAuto'>) =>
-    item.isUnsavedAuto
-      ? config.group_weights?.[item.id]?.is_paused ?? true
-      : config.group_weights?.[item.id]?.is_paused ?? false;
 
   const brandOptions = getChannelBrandOptions(channels);
 
@@ -302,7 +293,7 @@ export default function ChatSystemConfigTab({ onNavigateToAccess, onNavigateToGr
       const configToSave: ChatSystemConfig = {
         ...config,
         routing_target_mode: config.routing_target_mode || 'agents',
-        routing_working_hours_only: false,
+        routing_working_hours_only: Boolean(config.routing_working_hours_only),
         default_fallback_agent_id: null,
         routing_epoch_at: nextEpochAt,
         agent_weights: normalizedAgentWeights,
@@ -380,289 +371,6 @@ export default function ChatSystemConfigTab({ onNavigateToAccess, onNavigateToGr
     }
   };
 
-  // Equalize weights (applies to whichever sub-tab is active: agents or groups)
-  const handleEqualizeWeights = () => {
-    if (ratioSubTab === 'groups') {
-      const updated = { ...(config.group_weights || {}) };
-      combinedGroupItems.forEach((g) => {
-        const paused = isGroupPausedInDraft(g);
-        const current = updated[g.id] || { weight: 1, max_active_chats: 0, is_paused: paused };
-        updated[g.id] = { ...current, weight: 1 };
-      });
-      setConfig((prev) => ({ ...prev, group_weights: updated }));
-      showNotification('ปรับสัดส่วนการสุ่มกลุ่มเป็น 1:1 เท่ากันทุกกลุ่มเรียบร้อย');
-      return;
-    }
-    const updated = { ...(config.agent_weights || {}) };
-    staffWithChatAccess.forEach((u) => {
-      const current = updated[u.id] || { weight: 1, max_active_chats: 0, is_paused: false };
-      updated[u.id] = { ...current, weight: 1 };
-    });
-    setConfig((prev) => ({ ...prev, agent_weights: updated }));
-    showNotification('ปรับสัดส่วนการสุ่มเป็น 1:1 เท่ากันทุกคนเรียบร้อย');
-  };
-
-  // Active agents & total weight
-  const activeReadyAgents = staffWithChatAccess.filter(
-    (u) => !(config.agent_weights?.[u.id]?.is_paused ?? false)
-  );
-  const totalWeight = activeReadyAgents.reduce((sum, u) => {
-    return sum + Math.max(1, config.agent_weights?.[u.id]?.weight ?? 1);
-  }, 0);
-
-  // Active groups & total weight (unticked/paused groups do NOT count)
-  const activeReadyGroups = combinedGroupItems.filter((g) => !isGroupPausedInDraft(g));
-  const totalGroupWeight = activeReadyGroups.reduce((sum, g) => {
-    return sum + Math.max(1, config.group_weights?.[g.id]?.weight ?? 1);
-  }, 0);
-
-  interface BrandShareItem {
-    slug: string;
-    shortLabel: string;
-    bg: string;
-    pct: number;
-  }
-
-  // Compute exact brand-aware routing share (%) so locked brands never display misleading global %
-  const computePoolBrandMetrics = (
-    activeItems: Array<{ id: string; weight: number; allowedBrands?: string[] }>
-  ) => {
-    const byBrand: Record<string, { totalWeight: number; activeCount: number }> = {};
-    brandOptions.forEach((b) => {
-      const eligible = activeItems.filter((it) => isBrandAllowed(it.allowedBrands, b.slug));
-      byBrand[b.slug] = {
-        totalWeight: eligible.reduce((s, it) => s + Math.max(1, it.weight), 0),
-        activeCount: eligible.length,
-      };
-    });
-
-    const getEntityShares = (
-      weight: number,
-      allowedBrands: string[] | undefined,
-      isPaused: boolean,
-      globalPct: number
-    ): { hasCustomBrandPct: boolean; shares: BrandShareItem[]; globalPct: number } => {
-      if (isPaused) return { hasCustomBrandPct: false, shares: [], globalPct: 0 };
-
-      const accepted = brandOptions.filter((b) => isBrandAllowed(allowedBrands, b.slug));
-      const shares: BrandShareItem[] = accepted.map((b) => {
-        const bw = byBrand[b.slug]?.totalWeight || 0;
-        const pct = bw > 0 ? Math.round((Math.max(1, weight) / bw) * 100) : 0;
-        return { slug: b.slug, shortLabel: b.shortLabel, bg: b.bg, pct };
-      });
-
-      const isExplicitLock =
-        Boolean(allowedBrands && allowedBrands.length > 0 && !allowedBrands.some((b) => normalizeBrandSlug(b) === 'all'));
-      const differsFromGlobal = shares.some((s) => s.pct !== globalPct);
-      return {
-        hasCustomBrandPct: isExplicitLock || differsFromGlobal,
-        shares,
-        globalPct,
-      };
-    };
-
-    return { byBrand, getEntityShares };
-  };
-
-  const agentPoolMetrics = computePoolBrandMetrics(
-    activeReadyAgents.map((u) => ({
-      id: u.id,
-      weight: config.agent_weights?.[u.id]?.weight ?? 1,
-      allowedBrands: config.agent_weights?.[u.id]?.allowed_brands,
-    }))
-  );
-
-  const groupPoolMetrics = computePoolBrandMetrics(
-    activeReadyGroups.map((g) => ({
-      id: g.id,
-      weight: config.group_weights?.[g.id]?.weight ?? 1,
-      allowedBrands:
-        config.group_weights?.[g.id]?.allowed_brands !== undefined
-          ? config.group_weights[g.id].allowed_brands
-          : g.allowedBrands,
-    }))
-  );
-
-  const activePoolMetrics = ratioSubTab === 'groups' ? groupPoolMetrics : agentPoolMetrics;
-
-  const renderRatioRow = (opts: {
-    key: string;
-    isPaused: boolean;
-    isFaintAuto?: boolean;
-    isAutoGroup?: boolean;
-    hideControlsWhenFaint?: boolean;
-    weight: number;
-    percent: number;
-    brandShares: BrandShareItem[];
-    hasCustomBrandPct: boolean;
-    maxActive: number;
-    allowedBrands?: string[];
-    avatar: ReactNode;
-    title: string;
-    badges?: ReactNode;
-    subtitle: string;
-    onWeightChange: (val: number) => void;
-    onMaxActiveChange: (val: number) => void;
-    onTogglePause: () => void;
-    onBrandsChange: (brands: string[]) => void;
-  }) => {
-    const {
-      key,
-      isPaused,
-      isFaintAuto = false,
-      isAutoGroup = false,
-      hideControlsWhenFaint = false,
-      weight,
-      percent,
-      brandShares,
-      hasCustomBrandPct,
-      maxActive,
-      allowedBrands,
-      avatar,
-      title,
-      badges,
-      subtitle,
-      onWeightChange,
-      onMaxActiveChange,
-      onTogglePause,
-      onBrandsChange,
-    } = opts;
-
-    return (
-      <div
-        key={key}
-        className={`px-4 py-3 grid grid-cols-1 lg:grid-cols-12 gap-3 items-center transition-colors ${
-          isFaintAuto
-            ? 'bg-slate-50/70 dark:bg-zinc-900/50 opacity-65 hover:opacity-100'
-            : isPaused
-            ? 'bg-slate-50/60 dark:bg-zinc-900/40 opacity-60'
-            : 'hover:bg-slate-50/40 dark:hover:bg-zinc-800/30'
-        }`}
-      >
-        {/* Col 1: Avatar + Name + Subtitle */}
-        <div className="lg:col-span-3 flex items-center gap-2.5 min-w-0">
-          {avatar}
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-xs font-black text-slate-900 dark:text-zinc-100 truncate">
-                {title}
-              </span>
-              {badges}
-            </div>
-            <span className="text-[11px] text-slate-400 block truncate">{subtitle}</span>
-          </div>
-        </div>
-
-        {/* Col 2: Brand Lock Selector */}
-        <div className="lg:col-span-4 min-w-0">
-          {hideControlsWhenFaint ? (
-            <span className="text-[11px] text-slate-400">
-              ยังไม่นับเข้าสุ่ม (ติ๊กปุ่มด้านขวาเพื่อเปิดใช้)
-            </span>
-          ) : (
-            <BrandLockSelector
-              brands={brandOptions}
-              selected={allowedBrands}
-              label=""
-              onChange={onBrandsChange}
-            />
-          )}
-        </div>
-
-        {/* Col 3: Weight Slider & True Effective Brand % */}
-        <div className="lg:col-span-2 space-y-1">
-          <div className="flex items-center gap-2">
-            <input
-              type="range"
-              min={1}
-              max={10}
-              step={1}
-              disabled={isPaused}
-              value={weight}
-              onChange={(e) => onWeightChange(Number(e.target.value))}
-              className="w-full accent-blue-600 cursor-pointer disabled:opacity-30"
-            />
-            <span className="text-[11px] font-black text-blue-600 shrink-0 text-right">
-              {weight}x
-              {!hasCustomBrandPct && (
-                <span className="text-slate-400 font-bold ml-1">({percent}%)</span>
-              )}
-            </span>
-          </div>
-          {!isPaused && hasCustomBrandPct && brandShares.length > 0 && (
-            <div className="flex flex-wrap gap-1 justify-end">
-              {brandShares.map((bs) => (
-                <span
-                  key={bs.slug}
-                  className="px-1.5 py-0.2 rounded border border-slate-200 dark:border-zinc-700 bg-slate-100/80 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 text-[9.5px] font-bold leading-tight"
-                  title={`โอกาสได้รับแชทแบรนด์ ${bs.shortLabel}: ${bs.pct}%`}
-                >
-                  {bs.shortLabel} {bs.pct}%
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Col 4: Max Active Quota + Pause/Include Button */}
-        <div className="lg:col-span-3 flex items-center justify-between lg:justify-end gap-2.5 shrink-0">
-          <div className="flex items-center gap-1">
-            <input
-              type="number"
-              min={0}
-              max={200}
-              disabled={isPaused}
-              value={maxActive === 0 ? '' : maxActive}
-              placeholder="∞"
-              title="จำกัดแชทสูงสุดที่ถือพร้อมกัน (เว้นว่าง = ไม่จำกัด)"
-              onChange={(e) => onMaxActiveChange(e.target.value ? Number(e.target.value) : 0)}
-              className="w-12 px-1.5 py-1 text-xs border border-slate-200 dark:border-zinc-700 rounded-lg bg-white dark:bg-zinc-800 text-center font-bold disabled:opacity-40"
-            />
-            <span className="text-[10.5px] text-slate-400">แชท</span>
-          </div>
-
-          {isAutoGroup ? (
-            <button
-              type="button"
-              onClick={onTogglePause}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-all border shrink-0 ${
-                isPaused
-                  ? 'bg-white text-slate-600 border-slate-300 hover:border-blue-400 hover:text-blue-700 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-600'
-                  : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
-              }`}
-              title={isPaused ? 'ติ๊กเพื่อเปิดนับเข้าสุ่ม' : 'กำลังนับเข้าสุ่ม — คลิกเพื่อนำออก'}
-            >
-              <span
-                className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
-                  isPaused
-                    ? 'bg-white border-slate-300 dark:bg-zinc-900 dark:border-zinc-600'
-                    : 'bg-emerald-600 border-emerald-600 text-white'
-                }`}
-              >
-                {!isPaused && <Check size={10} strokeWidth={3.5} />}
-              </span>
-              <span>นับเข้าสุ่ม</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onTogglePause}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-all shrink-0 ${
-                isPaused
-                  ? 'bg-amber-100 text-amber-800 hover:bg-amber-200 dark:bg-amber-950/60 dark:text-amber-300'
-                  : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200/60'
-              }`}
-              title={isPaused ? 'คลิกเพื่อเปิดรับแชท' : 'คลิกเพื่อพักรับแชท'}
-            >
-              {isPaused ? <Play size={11} /> : <Pause size={11} />}
-              <span>{isPaused ? 'พัก' : 'พร้อมรับ'}</span>
-            </button>
-          )}
-        </div>
-      </div>
-    );
-  };
-
   if (loading) {
     return (
       <div style={{ padding: '60px', textAlign: 'center', color: 'var(--text-secondary)' }}>
@@ -672,8 +380,81 @@ export default function ChatSystemConfigTab({ onNavigateToAccess, onNavigateToGr
     );
   }
 
+  const activeBrandConfig =
+    selectedBrandSlug !== 'all' ? getBrandChatConfig(config, selectedBrandSlug) : null;
+
+  const updateActiveBrandConfig = (updater: (prev: BrandChatConfig) => BrandChatConfig) => {
+    if (selectedBrandSlug === 'all') return;
+    setConfig((prev) => {
+      const current = getBrandChatConfig(prev, selectedBrandSlug);
+      const nextBrandCfg = updater(current);
+      return {
+        ...prev,
+        brand_configs: {
+          ...(prev.brand_configs || {}),
+          [selectedBrandSlug]: nextBrandCfg,
+        },
+      };
+    });
+  };
+
+  const brandCareGroups =
+    selectedBrandSlug === 'all'
+      ? eligibleCareGroups
+      : eligibleCareGroups.filter((g) => isBrandAllowed(g.allowed_brands, selectedBrandSlug));
+
+  const handleAddGroupForBrand = async (name: string, agentIds: string[]) => {
+    if (selectedBrandSlug === 'all') return;
+    const newGrp: ChatCareGroup = {
+      id: `cgrp_${Date.now().toString(36)}`,
+      name,
+      customer_ids: [],
+      agent_ids: agentIds,
+      allowed_brands: [selectedBrandSlug],
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    const nextGroups = [...careGroups, newGrp];
+    const ok = await saveChatCareGroups(nextGroups);
+    if (ok) {
+      setCareGroups(nextGroups);
+      updateActiveBrandConfig((prev) => ({
+        ...prev,
+        group_configs: {
+          ...prev.group_configs,
+          [newGrp.id]: {
+            weight: 1,
+            pct: 0,
+            order: Object.keys(prev.group_configs).length + 1,
+            quota_per_round: 1,
+            max_active_chats: 0,
+            is_paused: false,
+          },
+        },
+      }));
+      showNotification(`สร้างกลุ่ม "${name}" เรียบร้อยแล้ว`);
+    }
+  };
+
+  const handleUpdateGroupMembers = async (groupId: string, agentIds: string[]) => {
+    const nextGroups = careGroups.map((g) =>
+      g.id === groupId ? { ...g, agent_ids: agentIds, updated_at: new Date().toISOString() } : g
+    );
+    const ok = await saveChatCareGroups(nextGroups);
+    if (ok) {
+      setCareGroups(nextGroups);
+    }
+  };
+
+  const sectionMeta: Record<'general' | 'routing' | 'tags' | 'access', { title: string; subtitle: string }> = {
+    general: { title: 'การตั้งค่าทั่วไป', subtitle: 'กำหนดสิทธิ์การมองเห็นแชท เวลาทำการ และการตอบกลับลูกค้า' },
+    routing: { title: 'ระบบการหมุนรอบแชท', subtitle: 'เลือกโหมดการสุ่มจ่ายแชทใหม่และกำหนดสัดส่วน % / แบรนด์ที่ดูแล' },
+    tags: { title: 'แท็กการสนทนา', subtitle: 'รายการแท็กสถานะลูกค้าและประเภทลูกค้าที่ใช้ในหน้ารวมแชท' },
+    access: { title: 'การตั้งค่าสิทธิ์ & กลุ่มดูแลลูกค้า', subtitle: 'จัดการผู้มีสิทธิ์เข้าใช้งานหน้ารวมแชท แอดมินประจำแบรนด์ และกลุ่มดูแลลูกค้า' },
+  };
+
   return (
-    <form onSubmit={handleSave} className="space-y-3.5 pb-8">
+    <form onSubmit={handleSave} className="pb-8">
       {/* Toast Notification */}
       {successToast && (
         <div className="fixed top-5 right-5 z-[9999] bg-emerald-600 text-white px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2 text-xs font-bold animate-fadeIn">
@@ -682,618 +463,850 @@ export default function ChatSystemConfigTab({ onNavigateToAccess, onNavigateToGr
         </div>
       )}
 
-      {/* Compact Top Toolbar (Clean 1-row bar matching /chat-settings/groups) */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <h2 className="text-sm font-black text-slate-900 dark:text-zinc-100">
-            ตั้งค่าระบบ & สัดส่วนการสุ่ม
-          </h2>
-          <span
-            className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
-              config.auto_routing_enabled
-                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
-                : 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-zinc-800 dark:text-zinc-400 dark:border-zinc-700'
-            }`}
-          >
-            {config.auto_routing_enabled
-              ? `สุ่มอัตโนมัติ: ${
-                  config.routing_target_mode === 'groups'
-                    ? `รายกลุ่ม (${activeReadyGroups.length})`
-                    : `รายเซลล์ (${activeReadyAgents.length})`
-                }`
-              : 'ปิดสุ่มอัตโนมัติ'}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setDistributionLaunchMode(ratioSubTab);
-              setShowDistributionModal(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 hover:border-blue-400 hover:text-blue-600 text-slate-700 dark:text-zinc-200 text-xs font-bold transition-all cursor-pointer"
-          >
-            <Dices size={14} className="text-blue-600" />
-            <span>สุ่มกระจายแชทค้าง</span>
-          </button>
-
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-50"
-          >
-            {saving ? <RefreshCw size={13} className="animate-spin" /> : <Save size={13} />}
-            <span>{saving ? 'กำลังบันทึก...' : 'บันทึกการตั้งค่า'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 2-Column Clean Settings Deck */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-        {/* Left: Reply Policy */}
-        <div className="bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-xl overflow-hidden">
-          <div className="px-4 py-2.5 bg-slate-50/75 dark:bg-zinc-800/40 border-b border-slate-100 dark:border-zinc-800 flex items-center gap-2">
-            <ShieldCheck size={15} className="text-blue-600" />
-            <span className="text-xs font-black text-slate-800 dark:text-zinc-100">
-              สิทธิ์การตอบแชท
-            </span>
+      <div className="flex flex-col md:flex-row gap-4 items-start">
+        {/* LEFT SETTINGS SIDEBAR (Pancake Style) */}
+        <aside className="w-full md:w-52 shrink-0 bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-xl p-2 space-y-1 md:sticky md:top-16">
+          <div className="px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            การตั้งค่า
           </div>
-
-          <div className="divide-y divide-slate-100 dark:divide-zinc-800">
-            <div className="px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
-              <div>
-                <div className="text-xs font-bold text-slate-800 dark:text-zinc-100">
-                  สิทธิ์พิมพ์ตอบลูกค้า
-                </div>
-                <div className="text-[11px] text-slate-400">
-                  {config.reply_policy === 'everyone'
-                    ? 'พนักงานที่มีสิทธิ์เข้าแชทช่วยตอบได้ทุกห้อง'
-                    : 'ตอบได้เฉพาะผู้ดูแลที่รับผิดชอบ / คนในกลุ่ม / Admin'}
-                </div>
-              </div>
-
-              <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-zinc-800 border border-slate-200/70 dark:border-zinc-700 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setConfig((prev) => ({ ...prev, reply_policy: 'everyone' }))}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
-                    config.reply_policy === 'everyone'
-                      ? 'bg-white dark:bg-zinc-900 text-blue-600 shadow-2xs'
-                      : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
-                  }`}
-                >
-                  <Globe size={12} />
-                  <span>ทุกคนตอบได้</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfig((prev) => ({ ...prev, reply_policy: 'assigned_only' }))}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
-                    config.reply_policy === 'assigned_only'
-                      ? 'bg-white dark:bg-zinc-900 text-indigo-600 shadow-2xs'
-                      : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
-                  }`}
-                >
-                  <Lock size={12} />
-                  <span>เฉพาะผู้ดูแล</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
-              <div>
-                <div className="text-xs font-bold text-slate-800 dark:text-zinc-100">
-                  สิทธิ์การมองเห็นแชท (เซลล์)
-                </div>
-                <div className="text-[11px] text-slate-400">
-                  {(config.visibility_policy || 'all') === 'mine_only'
-                    ? 'เซลล์เห็นเฉพาะแชทที่ตัวเองหรือกลุ่มตัวเองดูแล (Admin เห็นทั้งหมด)'
-                    : (config.visibility_policy || 'all') === 'mine_and_unassigned'
-                    ? 'เซลล์เห็นแชทของตัวเอง + แชทที่รอจ่ายงาน (ซ่อนแชทคนอื่น)'
-                    : 'เซลล์เห็นรายชื่อลูกค้าทุกห้องในระบบ'}
-                </div>
-              </div>
-
-              <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-zinc-800 border border-slate-200/70 dark:border-zinc-700 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setConfig((prev) => ({ ...prev, visibility_policy: 'all' }))}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
-                    (config.visibility_policy || 'all') === 'all'
-                      ? 'bg-white dark:bg-zinc-900 text-blue-600 shadow-2xs'
-                      : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
-                  }`}
-                >
-                  เห็นทั้งหมด
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfig((prev) => ({ ...prev, visibility_policy: 'mine_and_unassigned' }))}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
-                    config.visibility_policy === 'mine_and_unassigned'
-                      ? 'bg-white dark:bg-zinc-900 text-indigo-600 shadow-2xs'
-                      : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
-                  }`}
-                >
-                  ของฉัน + รอจ่ายงาน
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfig((prev) => ({ ...prev, visibility_policy: 'mine_only' }))}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
-                    config.visibility_policy === 'mine_only'
-                      ? 'bg-white dark:bg-zinc-900 text-indigo-600 shadow-2xs'
-                      : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
-                  }`}
-                >
-                  เฉพาะของฉัน
-                </button>
-              </div>
-            </div>
-
-            <div className="px-4 py-3 flex items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-bold text-slate-800 dark:text-zinc-100">
-                  คนตอบคนแรกเป็นผู้ดูแลทันที
-                </div>
-                <div className="text-[11px] text-slate-400">
-                  เมื่อแชทยังว่าง เซลล์ที่พิมพ์ตอบคนแรกจะถูกตั้งเป็นผู้ดูแลอัตโนมัติ
-                </div>
-              </div>
-
-              <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                <input
-                  type="checkbox"
-                  checked={config.auto_assign_first_responder}
-                  onChange={(e) =>
-                    setConfig((prev) => ({ ...prev, auto_assign_first_responder: e.target.checked }))
-                  }
-                  className="sr-only peer"
-                />
-                <div className="w-9 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-zinc-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600" />
-              </label>
-            </div>
-          </div>
-        </div>
-
-        {/* Right: Auto Routing */}
-        <div className="bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-xl overflow-hidden">
-          <div className="px-4 py-2.5 bg-slate-50/75 dark:bg-zinc-800/40 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Clock size={15} className="text-blue-600" />
-              <span className="text-xs font-black text-slate-800 dark:text-zinc-100">
-                สุ่มรับแชทใหม่อัตโนมัติ
-              </span>
-            </div>
-
-            <label className="relative inline-flex items-center cursor-pointer shrink-0">
-              <input
-                type="checkbox"
-                checked={config.auto_routing_enabled}
-                onChange={(e) =>
-                  setConfig((prev) => ({ ...prev, auto_routing_enabled: e.target.checked }))
-                }
-                className="sr-only peer"
-              />
-              <div className="w-9 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-zinc-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600" />
-            </label>
-          </div>
-
-          <div
-            className={`divide-y divide-slate-100 dark:divide-zinc-800 transition-opacity ${
-              !config.auto_routing_enabled ? 'opacity-50 pointer-events-none' : ''
-            }`}
-          >
-            <div className="px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
-              <div>
-                <div className="text-xs font-bold text-slate-800 dark:text-zinc-100">
-                  รูปแบบการสุ่มจ่ายแชทใหม่
-                </div>
-                <div className="text-[11px] text-slate-400">
-                  {config.routing_target_mode === 'groups'
-                    ? 'จ่ายเข้ากลุ่มแชทตามสัดส่วน % และแบรนด์ที่ล็อก'
-                    : 'จ่ายให้เซลล์รายคนตามสัดส่วน % และแบรนด์ที่ล็อก'}
-                </div>
-              </div>
-
-              <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-zinc-800 border border-slate-200/70 dark:border-zinc-700 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConfig((prev) => ({ ...prev, routing_target_mode: 'agents' }));
-                    setRatioSubTab('agents');
-                  }}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
-                    (config.routing_target_mode || 'agents') === 'agents'
-                      ? 'bg-white dark:bg-zinc-900 text-blue-600 shadow-2xs'
-                      : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
-                  }`}
-                >
-                  <UserPlus size={12} />
-                  <span>รายเซลล์ ({activeReadyAgents.length})</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConfig((prev) => ({ ...prev, routing_target_mode: 'groups' }));
-                    setRatioSubTab('groups');
-                  }}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
-                    config.routing_target_mode === 'groups'
-                      ? 'bg-white dark:bg-zinc-900 text-blue-600 shadow-2xs'
-                      : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
-                  }`}
-                >
-                  <Users size={12} />
-                  <span>รายกลุ่ม ({activeReadyGroups.length})</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* SECTION 3: CLEAN UNIFIED RATIO, BRAND LOCK & QUOTA TABLE */}
-      <div className="bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-2.5 bg-slate-50/75 dark:bg-zinc-800/40 border-b border-slate-100 dark:border-zinc-800 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <Sliders size={15} className="text-blue-600 shrink-0" />
-            <span className="text-xs font-black text-slate-900 dark:text-zinc-100">
-              สัดส่วนการสุ่ม & แบรนด์ที่ดูแล
-            </span>
-
-            {/* Sub-tab Switcher: Agents vs Groups */}
-            <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-200/60 dark:bg-zinc-800 border border-slate-200/80 dark:border-zinc-700">
+          {[
+            { key: 'general' as const, label: 'การตั้งค่าทั่วไป', icon: Settings },
+            { key: 'routing' as const, label: 'ระบบการหมุนรอบแชท', icon: RefreshCw },
+            { key: 'tags' as const, label: 'แท็กการสนทนา', icon: Tag },
+            { key: 'access' as const, label: 'การตั้งค่าสิทธิ์', icon: Shield },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = settingsSection === item.key;
+            return (
               <button
+                key={item.key}
                 type="button"
-                onClick={() => setRatioSubTab('agents')}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-all ${
-                  ratioSubTab === 'agents'
-                    ? 'bg-white dark:bg-zinc-900 text-blue-600 shadow-2xs'
-                    : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
+                onClick={() => setSettingsSection(item.key)}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-bold text-left transition-all cursor-pointer ${
+                  active
+                    ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800/60'
                 }`}
               >
-                รายเซลล์ ({staffWithChatAccess.length})
+                <Icon size={14} className={active ? 'text-blue-600 dark:text-blue-400 shrink-0' : 'text-slate-400 shrink-0'} />
+                <span className="truncate">{item.label}</span>
               </button>
+            );
+          })}
+        </aside>
+
+        {/* RIGHT SETTINGS PANEL */}
+        <div className="flex-1 min-w-0 w-full space-y-4">
+          {/* Brand Scope Switcher Bar (distinguishes Global /chat-settings/system vs Per-brand ?brand=...) */}
+          <div className="bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[11px] font-semibold text-slate-400 mr-1">ขอบเขตการตั้งค่า:</span>
               <button
                 type="button"
-                onClick={() => setRatioSubTab('groups')}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-all ${
-                  ratioSubTab === 'groups'
-                    ? 'bg-white dark:bg-zinc-900 text-blue-600 shadow-2xs'
-                    : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
+                onClick={() => patchParams({ brand: null })}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  selectedBrandSlug === 'all'
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-2xs'
+                    : 'bg-slate-100/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70'
                 }`}
               >
-                รายกลุ่ม ({eligibleCareGroups.length}
-                {eligibleAutoGroups.length > 0 ? ` + ${eligibleAutoGroups.length} ออโต้` : ''})
+                <Globe size={12} />
+                <span>ทุกแบรนด์ (ค่ากลางระบบ)</span>
               </button>
-            </div>
-
-            <span className="text-[11px] font-bold text-slate-400">
-              • พร้อมรับ{' '}
-              {ratioSubTab === 'groups'
-                ? `${activeReadyGroups.length}/${combinedGroupItems.length} กลุ่ม`
-                : `${activeReadyAgents.length}/${staffWithChatAccess.length} คน`}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {((ratioSubTab === 'agents' && staffWithChatAccess.length > 0) ||
-              (ratioSubTab === 'groups' && combinedGroupItems.length > 0)) && (
-              <>
-                <button
-                  type="button"
-                  onClick={handleResetEpoch}
-                  disabled={saving}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:border-blue-400 hover:text-blue-600 text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50"
-                  title="รีเซ็ตตัวนับ % รอบใหม่ให้เริ่มต้นนับจาก 0"
-                >
-                  <RefreshCw size={11} />
-                  <span>นับรอบ % ใหม่</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleEqualizeWeights}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:border-blue-400 hover:text-blue-600 text-[11px] font-bold transition-all cursor-pointer"
-                >
-                  <RotateCcw size={11} />
-                  <span>1:1 เท่ากัน</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowRedistributeModal(true)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-800/70 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-[11px] font-bold transition-all cursor-pointer"
-                  title="เลือกเฉพาะผู้ดูแลต้นทางที่จะถอด หรือโอนย้าย/สุ่มจ่าย/เรียงคิวใหม่พร้อมดูตัวอย่างก่อนยืนยัน"
-                >
-                  <Dices size={11} />
-                  <span>โอนย้าย / สุ่มแบบเลือก</span>
-                </button>
-              </>
-            )}
-
-            {ratioSubTab === 'groups' && onNavigateToGroups ? (
-              <button
-                type="button"
-                onClick={onNavigateToGroups}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 text-[11px] font-bold cursor-pointer transition-all"
-              >
-                <Users size={11} />
-                <span>จัดการกลุ่ม</span>
-              </button>
-            ) : (
-              onNavigateToAccess && (
-                <button
-                  type="button"
-                  onClick={onNavigateToAccess}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 text-[11px] font-bold cursor-pointer transition-all"
-                >
-                  <UserPlus size={11} />
-                  <span>สิทธิ์เข้าใช้งาน</span>
-                </button>
-              )
-            )}
-          </div>
-        </div>
-
-        {/* Brand Coverage Health Bar (shows real eligible count per brand & warns if 0) */}
-        {brandOptions.length > 0 && (
-          <div className="px-4 py-2 bg-slate-50/50 dark:bg-zinc-900/60 border-b border-slate-100 dark:border-zinc-800 flex flex-wrap items-center gap-2 text-[11px]">
-            <span className="font-bold text-slate-500 dark:text-zinc-400 shrink-0">
-              สถานะรับแชทแต่ละแบรนด์:
-            </span>
-            {brandOptions.map((b) => {
-              const cnt = activePoolMetrics.byBrand[b.slug]?.activeCount ?? 0;
-              return (
-                <span
-                  key={b.slug}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-bold ${
-                    cnt === 0
-                      ? 'bg-rose-50 border-rose-200 text-rose-700 dark:bg-rose-950/40 dark:border-rose-800 dark:text-rose-300'
-                      : 'bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200'
-                  }`}
-                >
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                      cnt === 0 ? 'bg-rose-600' : 'bg-slate-400 dark:bg-zinc-500'
+              {brandOptions.map((b) => {
+                const isSelected = selectedBrandSlug === b.slug;
+                return (
+                  <button
+                    key={b.slug}
+                    type="button"
+                    onClick={() => patchParams({ brand: b.slug })}
+                    style={isSelected ? { background: b.bg, color: '#fff' } : undefined}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      isSelected
+                        ? 'shadow-2xs'
+                        : 'bg-slate-100/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70'
                     }`}
-                  />
-                  <span>{b.shortLabel}</span>
-                  <span>
-                    {cnt === 0 ? '· ยังไม่มีคนรับ (0)' : `· ${cnt} ${ratioSubTab === 'groups' ? 'กลุ่ม' : 'คน'}`}
-                  </span>
+                  >
+                    {b.logo && (
+                      <img src={b.logo} alt="" className="w-3.5 h-3.5 rounded-full object-cover" />
+                    )}
+                    <span>{b.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <span className="text-[11px] text-slate-400">
+              {selectedBrandSlug === 'all'
+                ? 'ตั้งค่าเริ่มต้นสำหรับทั้งระบบ (ใช้เมื่อแบรนด์ไม่ได้ตั้งแยก)'
+                : 'กำลังตั้งค่าแยกเฉพาะแบรนด์นี้'}
+            </span>
+          </div>
+
+          {/* Flat Pancake-style Page Header (no redundant stacked card boxes) */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-1">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-zinc-100">
+                {sectionMeta[settingsSection].title}
+              </h2>
+              {selectedBrandSlug === 'all' ? (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-200/80 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200">
+                  <Globe size={11} />
+                  <span>ทุกแบรนด์ (ค่ากลาง)</span>
                 </span>
-              );
-            })}
-          </div>
-        )}
+              ) : (() => {
+                const activeBrandObj = brandOptions.find((b) => b.slug === selectedBrandSlug);
+                return (
+                  <span
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium text-white"
+                    style={{ background: activeBrandObj?.bg || '#2563EB' }}
+                  >
+                    {activeBrandObj?.logo && (
+                      <img src={activeBrandObj.logo} alt="" className="w-3.5 h-3.5 rounded-full object-cover" />
+                    )}
+                    <span>{activeBrandObj?.label || selectedBrandSlug.toUpperCase()}</span>
+                  </span>
+                );
+              })()}
+            </div>
 
-        {/* Table Column Headers (Desktop) */}
-        {((ratioSubTab === 'groups' && combinedGroupItems.length > 0) ||
-          (ratioSubTab === 'agents' && staffWithChatAccess.length > 0)) && (
-          <div className="hidden lg:grid lg:grid-cols-12 gap-3 px-4 py-1.5 text-[10.5px] font-bold text-slate-400 bg-slate-50/40 dark:bg-zinc-800/20 border-b border-slate-100 dark:border-zinc-800">
-            <div className="lg:col-span-3">{ratioSubTab === 'groups' ? 'กลุ่มแชท' : 'พนักงาน / เซลล์'}</div>
-            <div className="lg:col-span-4">แบรนด์ที่ดูแล</div>
-            <div className="lg:col-span-2">สัดส่วน (%)</div>
-            <div className="lg:col-span-3 text-right">สูงสุด / สถานะ</div>
-          </div>
-        )}
-
-        {/* Sub-tab Content */}
-        {ratioSubTab === 'groups' ? (
-          <div className="divide-y divide-slate-100 dark:divide-zinc-800">
-            {combinedGroupItems.length === 0 ? (
-              <div className="py-10 px-4 text-center space-y-2.5">
-                <p className="text-xs font-bold text-slate-500 dark:text-zinc-400">
-                  ยังไม่มีกลุ่มแชทสำหรับนำมาสุ่ม
-                </p>
-                {onNavigateToGroups && (
+            {settingsSection !== 'access' && (
+              <div className="flex items-center gap-2 shrink-0">
+                {settingsSection === 'routing' && (
                   <button
                     type="button"
-                    onClick={onNavigateToGroups}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer transition-all"
+                    onClick={() => {
+                      setDistributionLaunchMode(ratioSubTab);
+                      setShowDistributionModal(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 text-slate-600 dark:text-zinc-200 text-xs font-medium transition-colors cursor-pointer"
                   >
-                    <Users size={13} />
-                    <span>ไปหน้าจัดการกลุ่มแชท</span>
+                    <Dices size={13} className="text-slate-500" />
+                    <span>สุ่มกระจายแชทค้าง</span>
                   </button>
                 )}
+
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {saving ? <RefreshCw size={13} className="animate-spin" /> : <Save size={13} />}
+                  <span>{saving ? 'กำลังบันทึก...' : 'บันทึก'}</span>
+                </button>
               </div>
-            ) : (
-              combinedGroupItems.map((grp) => {
-                const isPaused = isGroupPausedInDraft(grp);
-                const gWeightConfig = config.group_weights?.[grp.id] || {
-                  weight: 1,
-                  max_active_chats: 0,
-                  is_paused: isPaused,
-                };
-                const currentWeight = gWeightConfig.weight ?? 1;
-                const maxActive = gWeightConfig.max_active_chats ?? 0;
-                const percent =
-                  isPaused || totalGroupWeight === 0
-                    ? 0
-                    : Math.round((currentWeight / totalGroupWeight) * 100);
-                const memberUsers = (grp.agentIds || [])
-                  .map((id) => users.find((u) => u.id === id))
-                  .filter((u): u is User => !!u && (!u.status || u.status === 'active'));
+            )}
+          </div>
 
-                const updateGroupWeightConfig = (partial: Partial<AgentWeightConfig>) => {
-                  setConfig((prev) => ({
-                    ...prev,
-                    group_weights: {
-                      ...(prev.group_weights || {}),
-                      [grp.id]: {
-                        ...(prev.group_weights?.[grp.id] || {
-                          weight: 1,
-                          max_active_chats: 0,
-                          is_paused: isPaused,
-                          allowed_brands: grp.allowedBrands || [],
-                        }),
-                        ...partial,
-                      },
-                    },
-                  }));
-                };
+          {/* PANEL 1: GENERAL (includes reply settings) */}
+          {settingsSection === 'general' && (() => {
+            const effVis = activeBrandConfig ? activeBrandConfig.visibility_policy : (config.visibility_policy || 'all');
+            const effWorkHoursOnly = activeBrandConfig ? activeBrandConfig.routing_working_hours_only : Boolean(config.routing_working_hours_only);
+            const effStart = activeBrandConfig ? activeBrandConfig.working_hours_start : (config.working_hours_start || '08:30');
+            const effEnd = activeBrandConfig ? activeBrandConfig.working_hours_end : (config.working_hours_end || '18:00');
+            const effReply = activeBrandConfig ? activeBrandConfig.reply_policy : config.reply_policy;
+            const effAutoFirst = activeBrandConfig ? activeBrandConfig.auto_assign_first_responder : config.auto_assign_first_responder;
+            const setVis = (val: 'all' | 'mine_and_unassigned' | 'mine_only') => {
+              if (activeBrandConfig) updateActiveBrandConfig((p) => ({ ...p, visibility_policy: val }));
+              else setConfig((prev) => ({ ...prev, visibility_policy: val }));
+            };
+            const setWorkHoursOnly = (val: boolean) => {
+              if (activeBrandConfig) updateActiveBrandConfig((p) => ({ ...p, routing_working_hours_only: val }));
+              else setConfig((prev) => ({ ...prev, routing_working_hours_only: val }));
+            };
+            const setStart = (val: string) => {
+              if (activeBrandConfig) updateActiveBrandConfig((p) => ({ ...p, working_hours_start: val }));
+              else setConfig((prev) => ({ ...prev, working_hours_start: val }));
+            };
+            const setEnd = (val: string) => {
+              if (activeBrandConfig) updateActiveBrandConfig((p) => ({ ...p, working_hours_end: val }));
+              else setConfig((prev) => ({ ...prev, working_hours_end: val }));
+            };
+            const setReply = (val: 'everyone' | 'assigned_only') => {
+              if (activeBrandConfig) updateActiveBrandConfig((p) => ({ ...p, reply_policy: val }));
+              else setConfig((prev) => ({ ...prev, reply_policy: val }));
+            };
+            const setAutoFirst = (val: boolean) => {
+              if (activeBrandConfig) updateActiveBrandConfig((p) => ({ ...p, auto_assign_first_responder: val }));
+              else setConfig((prev) => ({ ...prev, auto_assign_first_responder: val }));
+            };
+            return (
+            <div className="bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-xl divide-y divide-slate-100 dark:divide-zinc-800">
+              <div className="px-4 py-3.5 flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <div className="text-xs font-bold text-slate-800 dark:text-zinc-100">
+                    สิทธิ์การมองเห็นแชท (เซลส์)
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    {effVis === 'mine_only'
+                      ? 'เซลล์เห็นเฉพาะแชทที่ตัวเองหรือกลุ่มตัวเองดูแล (Admin เห็นทั้งหมด)'
+                      : effVis === 'mine_and_unassigned'
+                      ? 'เซลล์เห็นแชทของตัวเอง + แชทที่รอจ่ายงาน (ซ่อนแชทคนอื่น)'
+                      : 'เซลล์เห็นรายชื่อลูกค้าทุกห้องในระบบ'}
+                  </div>
+                </div>
 
-                const resolvedGroupBrands =
-                  config.group_weights?.[grp.id]?.allowed_brands !== undefined
-                    ? config.group_weights?.[grp.id]?.allowed_brands
-                    : grp.allowedBrands;
+                <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-zinc-800 border border-slate-200/70 dark:border-zinc-700 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setVis('all')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                      effVis === 'all'
+                        ? 'bg-white dark:bg-zinc-900 text-blue-600 shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
+                    }`}
+                  >
+                    เห็นทั้งหมด
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVis('mine_and_unassigned')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                      effVis === 'mine_and_unassigned'
+                        ? 'bg-white dark:bg-zinc-900 text-indigo-600 shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
+                    }`}
+                  >
+                    ของฉัน + รอจ่ายงาน
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVis('mine_only')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                      effVis === 'mine_only'
+                        ? 'bg-white dark:bg-zinc-900 text-indigo-600 shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
+                    }`}
+                  >
+                    เฉพาะของฉัน
+                  </button>
+                </div>
+              </div>
 
-                const gBrandShare = groupPoolMetrics.getEntityShares(
-                  currentWeight,
-                  resolvedGroupBrands,
-                  isPaused,
-                  percent
-                );
+              <div className="px-4 py-3.5 flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <div className="text-xs font-bold text-slate-800 dark:text-zinc-100">
+                    สุ่มจ่ายงานเฉพาะในเวลาทำการ
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    หากเปิดใช้งาน ระบบจะสุ่มจ่ายงานอัตโนมัติเฉพาะช่วงเวลาที่กำหนด (เวลาไทย)
+                  </div>
+                </div>
 
-                const isFaintAuto = grp.isAuto && isPaused;
-
-                return renderRatioRow({
-                  key: grp.id,
-                  isPaused,
-                  isFaintAuto,
-                  isAutoGroup: grp.isAuto,
-                  hideControlsWhenFaint: grp.isUnsavedAuto && isPaused,
-                  weight: currentWeight,
-                  percent,
-                  brandShares: gBrandShare.shares,
-                  hasCustomBrandPct: gBrandShare.hasCustomBrandPct,
-                  maxActive,
-                  allowedBrands: resolvedGroupBrands,
-                  avatar: (
-                    <div className="flex -space-x-1.5 shrink-0">
-                      {memberUsers.slice(0, 3).map((m) => (
-                        <div key={m.id} className="rounded-full ring-2 ring-white dark:ring-zinc-900">
-                          <StaffAvatar url={m.avatar_url} name={m.nickname || m.first_name} size={26} />
-                        </div>
-                      ))}
-                      {memberUsers.length > 3 && (
-                        <div className="w-[26px] h-[26px] rounded-full ring-2 ring-white dark:ring-zinc-900 bg-slate-200 text-slate-700 text-[9px] font-bold flex items-center justify-center">
-                          +{memberUsers.length - 3}
-                        </div>
-                      )}
+                <div className="flex items-center gap-3">
+                  {effWorkHoursOnly && (
+                    <div className="flex items-center gap-1.5 text-xs">
+                      <input
+                        type="time"
+                        value={effStart}
+                        onChange={(e) => setStart(e.target.value)}
+                        className="px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-bold"
+                      />
+                      <span className="text-slate-400">-</span>
+                      <input
+                        type="time"
+                        value={effEnd}
+                        onChange={(e) => setEnd(e.target.value)}
+                        className="px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-bold"
+                      />
                     </div>
-                  ),
-                  title: grp.isAuto
-                    ? memberUsers.map((m) => m.first_name).join(', ') || grp.name
-                    : grp.name,
-                  badges: (
-                    <>
-                      {grp.isAuto && (
-                        <span className="px-1.5 py-0.2 rounded text-[9.5px] font-bold bg-amber-100/80 text-amber-800 border border-amber-200/80 dark:bg-amber-950/60 dark:text-amber-300 shrink-0">
-                          กลุ่มออโต้
-                        </span>
-                      )}
-                      <span className="px-1.5 py-0.2 rounded text-[9.5px] font-bold bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300 shrink-0">
-                        {memberUsers.length} คน
-                      </span>
-                    </>
-                  ),
-                  subtitle: isFaintAuto
-                    ? `ดูแลร่วมกัน ${grp.customerIds.length} ลค.`
-                    : `ถือ ${workload.activeGroupCounts[grp.id] || 0} แชท${
-                        !isPaused ? ` · รอบนี้ ${workload.epochGroupCounts[grp.id] || 0}` : ''
-                      }`,
-                  onWeightChange: (val) => updateGroupWeightConfig({ weight: val }),
-                  onMaxActiveChange: (val) => updateGroupWeightConfig({ max_active_chats: val }),
-                  onTogglePause: () => updateGroupWeightConfig({ is_paused: !isPaused }),
-                  onBrandsChange: (nextBrands) => {
-                    updateGroupWeightConfig({ allowed_brands: nextBrands });
-                    setCareGroups((prev) =>
-                      prev.map((item) =>
-                        item.id === grp.id ? { ...item, allowed_brands: nextBrands } : item
-                      )
-                    );
-                  },
-                });
-              })
-            )}
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-100 dark:divide-zinc-800">
-            {staffWithChatAccess.length === 0 ? (
-              <div className="py-10 px-4 text-center space-y-2.5">
-                <p className="text-xs font-bold text-slate-500 dark:text-zinc-400">
-                  ยังไม่มีพนักงานที่ได้รับสิทธิ์เข้าใช้งานแชท (มีเฉพาะ Admin)
-                </p>
-                {onNavigateToAccess && (
+                  )}
+                  <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={effWorkHoursOnly}
+                      onChange={(e) =>
+                        setWorkHoursOnly(e.target.checked)
+                      }
+                      className="sr-only peer"
+                    />
+                    <div className="w-9 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-zinc-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600" />
+                  </label>
+                </div>
+              </div>
+
+              <div className="px-4 py-3.5 flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <div className="text-xs font-bold text-slate-800 dark:text-zinc-100">
+                    สิทธิ์พิมพ์ตอบลูกค้า
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    {effReply === 'everyone'
+                      ? 'พนักงานที่มีสิทธิ์เข้าแชทช่วยตอบได้ทุกห้อง'
+                      : 'ตอบได้เฉพาะผู้ดูแลที่รับผิดชอบ / คนในกลุ่ม / Admin'}
+                  </div>
+                </div>
+
+                <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-zinc-800 border border-slate-200/70 dark:border-zinc-700 shrink-0">
                   <button
                     type="button"
-                    onClick={onNavigateToAccess}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer transition-all"
+                    onClick={() => setReply('everyone')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                      effReply === 'everyone'
+                        ? 'bg-white dark:bg-zinc-900 text-blue-600 shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
+                    }`}
                   >
-                    <UserPlus size={13} />
-                    <span>ไปหน้าสิทธิ์เข้าใช้งาน</span>
+                    <Globe size={12} />
+                    <span>ทุกคนตอบได้</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setReply('assigned_only')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                      effReply === 'assigned_only'
+                        ? 'bg-white dark:bg-zinc-900 text-indigo-600 shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-zinc-400'
+                    }`}
+                  >
+                    <Lock size={12} />
+                    <span>เฉพาะผู้ดูแล</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-bold text-slate-800 dark:text-zinc-100">
+                    คนตอบคนแรกเป็นผู้ดูแลทันที
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    เมื่อแชทยังว่าง เซลล์ที่พิมพ์ตอบคนแรกจะถูกตั้งเป็นผู้ดูแลอัตโนมัติ
+                  </div>
+                </div>
+
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={effAutoFirst}
+                    onChange={(e) =>
+                      setAutoFirst(e.target.checked)
+                    }
+                    className="sr-only peer"
+                  />
+                  <div className="w-9 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-zinc-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600" />
+                </label>
+              </div>
+            </div>
+            );
+          })()}
+
+          {/* PANEL 3: TAGS (Clean list + Add Modal, per-brand or global) */}
+          {settingsSection === 'tags' && (() => {
+            const { leadTags, customerTypeTags } = getBrandTags(
+              config,
+              selectedBrandSlug === 'all' ? undefined : selectedBrandSlug
+            );
+
+            const updateTagList = (field: 'lead_tags' | 'customer_type_tags', nextList: typeof leadTags) => {
+              if (activeBrandConfig) {
+                updateActiveBrandConfig((p) => ({ ...p, [field]: nextList }));
+              } else {
+                setConfig((prev) => ({ ...prev, [field]: nextList }));
+              }
+            };
+
+            const TAG_SWATCHES = ['#2563EB', '#D97706', '#059669', '#DC2626', '#4F46E5', '#DB2777', '#0D9488', '#7C3AED', '#EA580C', '#475569'];
+
+            const openAddTagModal = (group: 'lead' | 'customer') => {
+              setTagModalGroup(group);
+              setModalTagLabel('');
+              setModalTagDesc('');
+              setModalTagColor(group === 'lead' ? '#2563EB' : '#4F46E5');
+            };
+
+            const handleConfirmAddTag = () => {
+              const label = modalTagLabel.trim();
+              if (!label || !tagModalGroup) return;
+              if (tagModalGroup === 'lead') {
+                if (leadTags.some((t) => t.label.toLowerCase() === label.toLowerCase())) return;
+                updateTagList('lead_tags', [
+                  ...leadTags,
+                  { label, color: modalTagColor, ...(modalTagDesc.trim() ? { desc: modalTagDesc.trim() } : {}) },
+                ]);
+              } else {
+                if (customerTypeTags.some((t) => t.label.toLowerCase() === label.toLowerCase())) return;
+                updateTagList('customer_type_tags', [
+                  ...customerTypeTags,
+                  { label, color: modalTagColor },
+                ]);
+              }
+              setTagModalGroup(null);
+            };
+
+            return (
+              <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-lg p-4 space-y-5">
+                {/* Group 1: Lead Stage Tags */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
+                      Lead Stage
+                    </h3>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => updateTagList('lead_tags', DEFAULT_LEAD_STAGE_TAGS)}
+                        className="text-[11px] font-medium text-slate-400 hover:text-blue-600 cursor-pointer"
+                      >
+                        Reset default
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openAddTagModal('lead')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-medium cursor-pointer"
+                      >
+                        <Plus size={12} />
+                        <span>เพิ่มแท็ก</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {leadTags.map((t) => (
+                      <span
+                        key={t.label}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold text-white"
+                        style={{ background: t.color }}
+                      >
+                        <span>{t.label}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateTagList(
+                              'lead_tags',
+                              leadTags.filter((item) => item.label !== t.label)
+                            )
+                          }
+                          className="opacity-80 hover:opacity-100 cursor-pointer"
+                          title="Delete tag"
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Group 2: Customer Type Tags */}
+                <div className="pt-4 border-t border-slate-100 dark:border-zinc-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
+                      Customer Type
+                    </h3>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => updateTagList('customer_type_tags', DEFAULT_CUSTOMER_TYPE_TAGS)}
+                        className="text-[11px] font-medium text-slate-400 hover:text-blue-600 cursor-pointer"
+                      >
+                        Reset default
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openAddTagModal('customer')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-medium cursor-pointer"
+                      >
+                        <Plus size={12} />
+                        <span>เพิ่มแท็ก</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {customerTypeTags.map((t) => (
+                      <span
+                        key={t.label}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold text-white"
+                        style={{ background: t.color }}
+                      >
+                        <span>{t.label}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateTagList(
+                              'customer_type_tags',
+                              customerTypeTags.filter((item) => item.label !== t.label)
+                            )
+                          }
+                          className="opacity-80 hover:opacity-100 cursor-pointer"
+                          title="ลบแท็กนี้"
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Modal: Add Tag */}
+                {tagModalGroup && (
+                  <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+                    onClick={(e) => {
+                      if (e.target === e.currentTarget) setTagModalGroup(null);
+                    }}
+                  >
+                    <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl overflow-hidden">
+                      <div className="px-4 py-3 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between">
+                        <h3 className="text-sm font-semibold text-slate-800 dark:text-zinc-100">
+                          {tagModalGroup === 'lead' ? 'เพิ่มแท็ก Lead Stage' : 'เพิ่มแท็ก Customer Type'}
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => setTagModalGroup(null)}
+                          className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                        >
+                          <X size={16} />
+                        </button>
+                      </div>
+
+                      <div className="p-4 space-y-3.5">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 dark:text-zinc-300 mb-1">
+                            Tag Name
+                          </label>
+                          <input
+                            type="text"
+                            autoFocus
+                            value={modalTagLabel}
+                            onChange={(e) => setModalTagLabel(e.target.value)}
+                            placeholder={tagModalGroup === 'lead' ? 'e.g. Follow Up, Quotation, VIP' : 'e.g. Dealer, Project, Hotel'}
+                            className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 text-xs focus:outline-none focus:border-blue-500"
+                          />
+                        </div>
+
+                        {tagModalGroup === 'lead' && (
+                          <div>
+                            <label className="block text-xs font-medium text-slate-600 dark:text-zinc-300 mb-1">
+                              Description (optional)
+                            </label>
+                            <input
+                              type="text"
+                              value={modalTagDesc}
+                              onChange={(e) => setModalTagDesc(e.target.value)}
+                              placeholder="Short note..."
+                              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 text-xs focus:outline-none focus:border-blue-500"
+                            />
+                          </div>
+                        )}
+
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 dark:text-zinc-300 mb-1.5">
+                            Color
+                          </label>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {TAG_SWATCHES.map((c) => (
+                              <button
+                                key={c}
+                                type="button"
+                                onClick={() => setModalTagColor(c)}
+                                className="w-6 h-6 rounded-full cursor-pointer transition-transform"
+                                style={{
+                                  background: c,
+                                  transform: modalTagColor === c ? 'scale(1.15)' : 'scale(1)',
+                                  outline: modalTagColor === c ? '2px solid #0F172A' : 'none',
+                                  outlineOffset: '2px',
+                                }}
+                              />
+                            ))}
+                          </div>
+                        </div>
+
+                        {modalTagLabel.trim() && (
+                          <div className="pt-1 flex items-center gap-2">
+                            <span className="text-[11px] text-slate-400">Preview:</span>
+                            <span
+                              className="px-3 py-0.5 rounded-full text-xs font-semibold text-white"
+                              style={{ background: modalTagColor }}
+                            >
+                              {modalTagLabel.trim()}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="px-4 py-3 bg-slate-50/70 dark:bg-zinc-950/40 border-t border-slate-100 dark:border-zinc-800 flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setTagModalGroup(null)}
+                          className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 cursor-pointer"
+                        >
+                          ยกเลิก
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleConfirmAddTag}
+                          disabled={!modalTagLabel.trim()}
+                          className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium disabled:opacity-50 cursor-pointer"
+                        >
+                          เพิ่มแท็ก
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 )}
               </div>
+            );
+          })()}
+
+          {/* PANEL 4: ACCESS & CARE GROUPS (Clean Underline Tabs) */}
+          {settingsSection === 'access' && (
+            <div className="space-y-3">
+              <div className="flex items-center gap-5 border-b border-slate-200 dark:border-zinc-800 px-1">
+                <button
+                  type="button"
+                  onClick={() => setAccessSubTab('users')}
+                  className={`pb-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+                    accessSubTab === 'users'
+                      ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-zinc-400'
+                  }`}
+                >
+                  ผู้มีสิทธิ์เข้าใช้งาน ({accessUsers.length + users.filter((u) => u.role === 'admin').length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAccessSubTab('groups')}
+                  className={`pb-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+                    accessSubTab === 'groups'
+                      ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-zinc-400'
+                  }`}
+                >
+                  กลุ่มดูแลลูกค้า ({careGroups.length})
+                </button>
+              </div>
+
+              {accessSubTab === 'users' ? (
+                <ChatAccessTab selectedBrandSlug={selectedBrandSlug} />
+              ) : (
+                <ChatRoutingTab onNavigateToAccess={() => setAccessSubTab('users')} />
+              )}
+            </div>
+          )}
+
+          {/* PANEL 5: ROUTING MODE + RATIO TABLE */}
+          {settingsSection === 'routing' && (
+            activeBrandConfig ? (
+              <BrandRotationPanel
+                brandSlug={selectedBrandSlug}
+                brandLabel={brandOptions.find((b) => b.slug === selectedBrandSlug)?.label || selectedBrandSlug.toUpperCase()}
+                brandColor={brandOptions.find((b) => b.slug === selectedBrandSlug)?.bg || '#2563EB'}
+                brandConfig={activeBrandConfig}
+                onChangeBrandConfig={updateActiveBrandConfig}
+                staffWithChatAccess={staffWithChatAccess}
+                brandGroups={brandCareGroups}
+                activeCounts={workload.activeCounts}
+                epochCounts={workload.epochCounts}
+                activeGroupCounts={workload.activeGroupCounts}
+                epochGroupCounts={workload.epochGroupCounts}
+                onResetEpoch={handleResetEpoch}
+                onOpenRedistribute={() => setShowRedistributeModal(true)}
+                onAddGroupForBrand={handleAddGroupForBrand}
+                onUpdateGroupMembers={handleUpdateGroupMembers}
+                userBrandMap={Object.fromEntries(
+                  staffWithChatAccess.map((u) => [
+                    u.id,
+                    brandOptions
+                      .filter((b) => Boolean(config.brand_configs?.[b.slug]?.agent_configs?.[u.id]))
+                      .map((b) => ({ slug: b.slug, label: b.shortLabel, bg: b.bg })),
+                  ])
+                )}
+                saving={saving}
+              />
             ) : (
-              staffWithChatAccess.map((u) => {
-                const uWeightConfig = config.agent_weights?.[u.id] || {
-                  weight: 1,
-                  max_active_chats: 0,
-                  is_paused: false,
-                };
-                const currentWeight = uWeightConfig.weight ?? 1;
-                const isPaused = uWeightConfig.is_paused ?? false;
-                const maxActive = uWeightConfig.max_active_chats ?? 0;
-                const percent =
-                  isPaused || totalWeight === 0
-                    ? 0
-                    : Math.round((currentWeight / totalWeight) * 100);
+            <>
+              <div className="bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-xl overflow-hidden">
+                <div className="px-4 py-3.5 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-3 flex-wrap">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
+                      ภาพรวมระบบการหมุนรอบแชทแยกตามแบรนด์
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      แต่ละแบรนด์มีระบบหมุนรอบแชทและรายชื่อพนักงานแยกอิสระ เลือกแบรนด์ที่ต้องการเพื่อจัดการสัดส่วนและรายชื่อ
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowRedistributeModal(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 text-xs font-medium text-slate-700 dark:text-zinc-200 cursor-pointer"
+                  >
+                    <Dices size={13} className="text-slate-500" />
+                    <span>โอนย้าย / สุ่มแบบเลือก</span>
+                  </button>
+                </div>
 
-                const updateAgentConfig = (partial: Partial<typeof uWeightConfig>) => {
-                  setConfig((prev) => ({
-                    ...prev,
-                    agent_weights: {
-                      ...(prev.agent_weights || {}),
-                      [u.id]: {
-                        ...(prev.agent_weights?.[u.id] || { weight: 1, max_active_chats: 0, is_paused: false }),
-                        ...partial,
-                      },
-                    },
-                  }));
-                };
+                <div className="divide-y divide-slate-100 dark:divide-zinc-800">
+                  {brandOptions.map((b) => {
+                    const bCfg = config.brand_configs?.[b.slug];
+                    const mode = bCfg
+                      ? !bCfg.auto_routing_enabled
+                        ? "ปิดระบบหมุนรอบแชท"
+                        : bCfg.routing_target_mode === "groups"
+                        ? "แบ่งตามกลุ่ม"
+                        : "กำหนดตามผู้ใช้งาน"
+                      : "ใช้ค่าเริ่มต้นระบบ";
 
-                const uBrandShare = agentPoolMetrics.getEntityShares(
-                  currentWeight,
-                  uWeightConfig.allowed_brands,
-                  isPaused,
-                  percent
-                );
+                    const memberIds = Object.keys(bCfg?.agent_configs || {});
+                    const readyMembers = memberIds
+                      .filter((uid) => !bCfg?.agent_configs?.[uid]?.is_paused)
+                      .map((uid) => staffWithChatAccess.find((u) => u.id === uid))
+                      .filter((u): u is User => Boolean(u));
 
-                return renderRatioRow({
-                  key: u.id,
-                  isPaused,
-                  weight: currentWeight,
-                  percent,
-                  brandShares: uBrandShare.shares,
-                  hasCustomBrandPct: uBrandShare.hasCustomBrandPct,
-                  maxActive,
-                  allowedBrands: uWeightConfig.allowed_brands,
-                  avatar: <StaffAvatar url={u.avatar_url} name={u.nickname || u.first_name} size={30} />,
-                  title: `${u.first_name}${u.nickname ? ` (${u.nickname})` : ''}`,
-                  badges:
-                    u.role === 'admin' ? (
-                      <span className="px-1.5 py-0.2 rounded text-[9px] font-extrabold bg-purple-50 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border border-purple-200/60">
-                        Admin
-                      </span>
-                    ) : null,
-                  subtitle: `ถือ ${workload.activeCounts[u.id] || 0} แชท${
-                    !isPaused ? ` · รอบนี้ ${workload.epochCounts[u.id] || 0}` : ''
-                  }`,
-                  onWeightChange: (val) => updateAgentConfig({ weight: val }),
-                  onMaxActiveChange: (val) => updateAgentConfig({ max_active_chats: val }),
-                  onTogglePause: () => updateAgentConfig({ is_paused: !isPaused }),
-                  onBrandsChange: (nextBrands) => updateAgentConfig({ allowed_brands: nextBrands }),
-                });
-              })
-            )}
-          </div>
-        )}
+                    return (
+                      <div
+                        key={b.slug}
+                        className="px-4 py-3 flex items-center justify-between gap-3 flex-wrap hover:bg-slate-50/70 dark:hover:bg-zinc-800/30 transition-colors"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          {b.logo ? (
+                            <img
+                              src={b.logo}
+                              alt=""
+                              className="w-9 h-9 rounded-lg object-cover border border-slate-200/80 dark:border-zinc-700 shrink-0"
+                            />
+                          ) : (
+                            <div
+                              className="w-9 h-9 rounded-lg flex items-center justify-center text-white text-xs font-semibold shrink-0"
+                              style={{ background: b.bg }}
+                            >
+                              {b.shortLabel.slice(0, 2)}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
+                                {b.label}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-[10.5px] font-medium text-slate-600 dark:text-zinc-300">
+                                {mode}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-400 mt-0.5 truncate">
+                              {readyMembers.length > 0
+                                ? `พร้อมรับ ${readyMembers.length} คน (${readyMembers.map((u) => u.nickname || u.first_name).join(", ")})`
+                                : memberIds.length > 0
+                                ? `มีพนักงาน ${memberIds.length} คน (พักรับทั้งหมด)`
+                                : "ยังไม่ได้เพิ่มพนักงานเข้าแบรนด์นี้"}
+                            </div>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => patchParams({ brand: b.slug })}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800/60 bg-blue-50/60 dark:bg-blue-950/30 hover:bg-blue-100 text-blue-700 dark:text-blue-300 text-xs font-medium cursor-pointer transition-colors shrink-0"
+                        >
+                          <span>ตั้งค่าแบรนด์นี้ →</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+            )
+          )}
+        </div>
       </div>
+
+      {showAddToBrandModal && selectedBrandSlug !== 'all' && (() => {
+        const activeBrandObj = brandOptions.find((b) => b.slug === selectedBrandSlug);
+        const brandLabel = activeBrandObj?.label || selectedBrandSlug.toUpperCase();
+        const notInBrandStaff = staffWithChatAccess.filter((u) => {
+          const cfg = config.agent_weights?.[u.id];
+          const brands = (cfg?.allowed_brands || []).map(normalizeBrandSlug).filter(Boolean);
+          if (brands.length > 0) return !brands.includes(selectedBrandSlug);
+          return cfg?.is_paused ?? true;
+        });
+
+        const handleAddStaffToBrand = (userId: string) => {
+          setConfig((prev) => {
+            const existing = prev.agent_weights?.[userId] || {
+              weight: 1,
+              max_active_chats: 0,
+              is_paused: false,
+              allowed_brands: [],
+            };
+            const curBrands = (existing.allowed_brands || []).map(normalizeBrandSlug).filter(Boolean);
+            const nextBrands = curBrands.includes(selectedBrandSlug)
+              ? curBrands
+              : [...curBrands, selectedBrandSlug];
+            return {
+              ...prev,
+              agent_weights: {
+                ...(prev.agent_weights || {}),
+                [userId]: {
+                  ...existing,
+                  is_paused: false,
+                  allowed_brands: nextBrands,
+                },
+              },
+            };
+          });
+        };
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setShowAddToBrandModal(false);
+            }}
+          >
+            <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-zinc-100">
+                    เพิ่มผู้รับแชทเข้า {brandLabel}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    เลือกพนักงานเพื่อเปิดรับแชทเฉพาะแบรนด์นี้ (อย่าลืมกด "บันทึก" หลังเลือกเสร็จ)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAddToBrandModal(false)}
+                  className="px-2 py-1 rounded-lg text-xs font-semibold text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  ปิด
+                </button>
+              </div>
+              <div className="p-3 max-h-80 overflow-y-auto space-y-1.5">
+                {notInBrandStaff.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-400">
+                    พนักงานที่มีสิทธิ์ทุกคนอยู่ในแบรนด์นี้แล้ว
+                  </div>
+                ) : (
+                  notInBrandStaff.map((u) => (
+                    <div
+                      key={u.id}
+                      className="flex items-center justify-between px-3 py-2 rounded-xl border border-slate-100 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800/50"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <StaffAvatar url={u.avatar_url} name={u.nickname || u.first_name} size={28} />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-800 dark:text-zinc-100 truncate">
+                            {u.first_name} {u.nickname ? `(${u.nickname})` : ''}
+                          </div>
+                          <div className="text-[10.5px] text-slate-400 truncate">
+                            {u.position || u.department || u.email}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleAddStaffToBrand(u.id)}
+                        className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-600 text-blue-600 hover:text-white text-[11px] font-semibold transition-all cursor-pointer shrink-0"
+                      >
+                        + เพิ่ม
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {showDistributionModal && (
         <ChatDistributionModal
