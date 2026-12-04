@@ -65,7 +65,7 @@ export default function BrandRotationPanel({
   userBrandMap,
   saving,
 }: BrandRotationPanelProps) {
-  const [bottomTab, setBottomTab] = useState<'members' | 'ratio'>('members');
+  const [bottomTab, setBottomTab] = useState<'members' | 'ratio'>('ratio');
   const [selectedGroupId, setSelectedGroupId] = useState<string>(brandGroups[0]?.id || '');
   const [showAddStaffModal, setShowAddStaffModal] = useState(false);
   const [showAddGroupModal, setShowAddGroupModal] = useState(false);
@@ -285,7 +285,7 @@ export default function BrandRotationPanel({
           )}
           {renderModeTile(
             'agents',
-            'กำหนดตามผู้ใช้งาน (พนักงาน)',
+            `กำหนดตามผู้ใช้งาน · พนักงานในแบรนด์ (${brandAgentEntries.length})`,
             UserIcon,
             brandConfig.auto_routing_enabled && brandConfig.routing_target_mode === 'agents',
             () =>
@@ -312,22 +312,24 @@ export default function BrandRotationPanel({
         {/* Clean underline tabs + action */}
         <div className="px-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-5">
-            <button
-              type="button"
-              onClick={() => setBottomTab('members')}
-              className={`py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
-                bottomTab === 'members'
-                  ? 'border-blue-600 text-blue-600'
-                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-zinc-400'
-              }`}
-            >
-              {isGroupMode ? `กลุ่มพนักงาน` : `พนักงานในแบรนด์ (${brandAgentEntries.length})`}
-            </button>
+            {isGroupMode && (
+              <button
+                type="button"
+                onClick={() => setBottomTab('members')}
+                className={`py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+                  bottomTab === 'members'
+                    ? 'border-blue-600 text-blue-600'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-zinc-400'
+                }`}
+              >
+                กลุ่มพนักงาน
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setBottomTab('ratio')}
               className={`py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
-                bottomTab === 'ratio'
+                !isGroupMode || bottomTab === 'ratio'
                   ? 'border-blue-600 text-blue-600'
                   : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-zinc-400'
               }`}
@@ -545,8 +547,8 @@ export default function BrandRotationPanel({
           </div>
         )}
 
-        {/* Tab 2: Numeric Ratio / % / Queue Order */}
-        {bottomTab === 'ratio' && (
+        {/* Tab 2: Numeric Ratio / % / Queue Order (always shown when not in group mode) */}
+        {(!isGroupMode || bottomTab === 'ratio') && (
           <div className="p-4 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap pb-2.5 border-b border-slate-100 dark:border-zinc-800">
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -709,7 +711,7 @@ export default function BrandRotationPanel({
               )
             ) : brandAgentEntries.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-400">
-                ยังไม่มีพนักงานในแบรนด์ {brandLabel}
+                ยังไม่มีพนักงานในแบรนด์ {brandLabel} — กด &quot;+ เพิ่มพนักงาน&quot; ด้านบน
               </div>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-zinc-800">
@@ -820,6 +822,15 @@ export default function BrandRotationPanel({
                         >
                           {rule.is_paused ? <Play size={11} /> : <Pause size={11} />}
                           <span>{rule.is_paused ? 'พัก' : 'พร้อมรับ'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => removeAgentFromBrand(id)}
+                          className="p-1.5 rounded text-slate-400 hover:text-rose-600 cursor-pointer"
+                          title={`นำ ${u.nickname || u.first_name} ออกจาก ${brandLabel}`}
+                        >
+                          <Trash2 size={14} />
                         </button>
                       </div>
                     </div>
