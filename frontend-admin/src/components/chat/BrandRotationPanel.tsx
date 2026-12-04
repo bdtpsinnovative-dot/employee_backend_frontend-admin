@@ -74,6 +74,7 @@ export default function BrandRotationPanel({
   const [groupMemberSearch, setGroupMemberSearch] = useState('');
 
   const isGroupMode = brandConfig.routing_target_mode === 'groups';
+  const isAgentMembersMode = brandConfig.auto_routing_enabled && brandConfig.routing_target_mode === 'agents';
 
   const brandAgentEntries = useMemo(() => {
     return Object.entries(brandConfig.agent_configs || {})
@@ -312,30 +313,38 @@ export default function BrandRotationPanel({
         {/* Clean underline tabs + action */}
         <div className="px-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-5">
-            {isGroupMode && (
-              <button
-                type="button"
-                onClick={() => setBottomTab('members')}
-                className={`py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
-                  bottomTab === 'members'
-                    ? 'border-blue-600 text-blue-600'
-                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-zinc-400'
-                }`}
-              >
-                กลุ่มพนักงาน
-              </button>
+            {isGroupMode ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setBottomTab('members')}
+                  className={`py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+                    bottomTab === 'members'
+                      ? 'border-blue-600 text-blue-600'
+                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-zinc-400'
+                  }`}
+                >
+                  กลุ่มพนักงาน
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBottomTab('ratio')}
+                  className={`py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+                    bottomTab === 'ratio'
+                      ? 'border-blue-600 text-blue-600'
+                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-zinc-400'
+                  }`}
+                >
+                  อัตราส่วนของกลุ่ม
+                </button>
+              </>
+            ) : (
+              <div className="py-2.5 text-xs font-semibold border-b-2 border-blue-600 text-blue-600">
+                {isAgentMembersMode
+                  ? `พนักงานในแบรนด์ (${brandAgentEntries.length})`
+                  : 'อัตราส่วนของพนักงาน'}
+              </div>
             )}
-            <button
-              type="button"
-              onClick={() => setBottomTab('ratio')}
-              className={`py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
-                !isGroupMode || bottomTab === 'ratio'
-                  ? 'border-blue-600 text-blue-600'
-                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-zinc-400'
-              }`}
-            >
-              {isGroupMode ? 'อัตราส่วนของกลุ่ม' : 'อัตราส่วนของพนักงาน'}
-            </button>
           </div>
 
           <div className="flex items-center gap-2 py-1.5">
@@ -487,7 +496,7 @@ export default function BrandRotationPanel({
           </div>
         )}
 
-        {bottomTab === 'members' && !isGroupMode && (
+        {isAgentMembersMode && (
           <div className="divide-y divide-slate-100 dark:divide-zinc-800">
             {brandAgentEntries.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-400">
@@ -547,8 +556,8 @@ export default function BrandRotationPanel({
           </div>
         )}
 
-        {/* Tab 2: Numeric Ratio / % / Queue Order (always shown when not in group mode) */}
-        {(!isGroupMode || bottomTab === 'ratio') && (
+        {/* Tab 2: Numeric Ratio / % / Queue Order (shown in manual/off mode or group ratio tab) */}
+        {((!isGroupMode && !isAgentMembersMode) || (isGroupMode && bottomTab === 'ratio')) && (
           <div className="p-4 space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap pb-2.5 border-b border-slate-100 dark:border-zinc-800">
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -810,28 +819,6 @@ export default function BrandRotationPanel({
                             </span>
                           </div>
                         )}
-
-                        <button
-                          type="button"
-                          onClick={() => updateAgentRule(id, { is_paused: !rule.is_paused })}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
-                            rule.is_paused
-                              ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                              : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          }`}
-                        >
-                          {rule.is_paused ? <Play size={11} /> : <Pause size={11} />}
-                          <span>{rule.is_paused ? 'พัก' : 'พร้อมรับ'}</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => removeAgentFromBrand(id)}
-                          className="p-1.5 rounded text-slate-400 hover:text-rose-600 cursor-pointer"
-                          title={`นำ ${u.nickname || u.first_name} ออกจาก ${brandLabel}`}
-                        >
-                          <Trash2 size={14} />
-                        </button>
                       </div>
                     </div>
                   );
