@@ -20,6 +20,7 @@ import {
   getBrandTags,
   DEFAULT_LEAD_STAGE_TAGS,
   DEFAULT_CUSTOMER_TYPE_TAGS,
+  DEFAULT_QUICK_REPLIES,
   saveChatSystemConfig,
   fetchChatAccessUsers,
   fetchChatCareGroups,
@@ -111,7 +112,7 @@ export default function ChatSystemConfigTab({ onNavigateToAccess: _onNavigateToA
   const rawBrandParam = getParam('brand', 'all') || 'all';
   const selectedBrandSlug = rawBrandParam === 'all' ? 'all' : normalizeBrandSlug(rawBrandParam);
   const [showAddToBrandModal, setShowAddToBrandModal] = useState(false);
-  const [tagModalGroup, setTagModalGroup] = useState<'lead' | 'customer' | null>(null);
+  const [tagModalGroup, setTagModalGroup] = useState<'lead' | 'customer' | 'quick_reply' | null>(null);
   const [modalTagLabel, setModalTagLabel] = useState('');
   const [modalTagColor, setModalTagColor] = useState('#2563EB');
   const [modalTagDesc, setModalTagDesc] = useState('');
@@ -792,7 +793,7 @@ export default function ChatSystemConfigTab({ onNavigateToAccess: _onNavigateToA
 
           {/* PANEL 3: TAGS (Clean list + Add Modal, per-brand or global) */}
           {settingsSection === 'tags' && (() => {
-            const { leadTags, customerTypeTags } = getBrandTags(
+            const { leadTags, customerTypeTags, quickReplies } = getBrandTags(
               config,
               selectedBrandSlug === 'all' ? undefined : selectedBrandSlug
             );
@@ -805,9 +806,17 @@ export default function ChatSystemConfigTab({ onNavigateToAccess: _onNavigateToA
               }
             };
 
+            const updateQuickReplies = (nextList: string[]) => {
+              if (activeBrandConfig) {
+                updateActiveBrandConfig((p) => ({ ...p, quick_replies: nextList }));
+              } else {
+                setConfig((prev) => ({ ...prev, quick_replies: nextList }));
+              }
+            };
+
             const TAG_SWATCHES = ['#2563EB', '#D97706', '#059669', '#DC2626', '#4F46E5', '#DB2777', '#0D9488', '#7C3AED', '#EA580C', '#475569'];
 
-            const openAddTagModal = (group: 'lead' | 'customer') => {
+            const openAddTagModal = (group: 'lead' | 'customer' | 'quick_reply') => {
               setTagModalGroup(group);
               setModalTagLabel('');
               setModalTagDesc('');
@@ -817,7 +826,10 @@ export default function ChatSystemConfigTab({ onNavigateToAccess: _onNavigateToA
             const handleConfirmAddTag = () => {
               const label = modalTagLabel.trim();
               if (!label || !tagModalGroup) return;
-              if (tagModalGroup === 'lead') {
+              if (tagModalGroup === 'quick_reply') {
+                if (quickReplies.some((q) => q.trim().toLowerCase() === label.toLowerCase())) return;
+                updateQuickReplies([...quickReplies, label]);
+              } else if (tagModalGroup === 'lead') {
                 if (leadTags.some((t) => t.label.toLowerCase() === label.toLowerCase())) return;
                 updateTagList('lead_tags', [
                   ...leadTags,
@@ -937,7 +949,55 @@ export default function ChatSystemConfigTab({ onNavigateToAccess: _onNavigateToA
                   </div>
                 </div>
 
-                {/* Modal: Add Tag */}
+                {/* Group 3: Quick Replies */}
+                <div className="pt-4 border-t border-slate-100 dark:border-zinc-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
+                      ข้อความตอบด่วน (Quick Replies)
+                    </h3>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => updateQuickReplies(DEFAULT_QUICK_REPLIES)}
+                        className="text-[11px] font-medium text-slate-400 hover:text-blue-600 cursor-pointer"
+                      >
+                        Reset default
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openAddTagModal('quick_reply')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-medium cursor-pointer"
+                      >
+                        <Plus size={12} />
+                        <span>เพิ่มข้อความ</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {quickReplies.map((reply, idx) => (
+                      <span
+                        key={`${idx}-${reply}`}
+                        title={reply}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 border border-slate-200 dark:border-zinc-700"
+                      >
+                        <span className="max-w-[260px] truncate">{reply}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateQuickReplies(quickReplies.filter((_, i) => i !== idx))
+                          }
+                          className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                          title="ลบข้อความนี้"
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Modal: Add Tag / Quick Reply */}
                 {tagModalGroup && (
                   <div
                     className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
@@ -948,7 +1008,11 @@ export default function ChatSystemConfigTab({ onNavigateToAccess: _onNavigateToA
                     <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl overflow-hidden">
                       <div className="px-4 py-3 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between">
                         <h3 className="text-sm font-semibold text-slate-800 dark:text-zinc-100">
-                          {tagModalGroup === 'lead' ? 'เพิ่มแท็ก Lead Stage' : 'เพิ่มแท็ก Customer Type'}
+                          {tagModalGroup === 'quick_reply'
+                            ? 'เพิ่มข้อความตอบด่วน'
+                            : tagModalGroup === 'lead'
+                            ? 'เพิ่มแท็ก Lead Stage'
+                            : 'เพิ่มแท็ก Customer Type'}
                         </h3>
                         <button
                           type="button"
@@ -962,16 +1026,27 @@ export default function ChatSystemConfigTab({ onNavigateToAccess: _onNavigateToA
                       <div className="p-4 space-y-3.5">
                         <div>
                           <label className="block text-xs font-medium text-slate-600 dark:text-zinc-300 mb-1">
-                            Tag Name
+                            {tagModalGroup === 'quick_reply' ? 'ข้อความตอบด่วน' : 'Tag Name'}
                           </label>
-                          <input
-                            type="text"
-                            autoFocus
-                            value={modalTagLabel}
-                            onChange={(e) => setModalTagLabel(e.target.value)}
-                            placeholder={tagModalGroup === 'lead' ? 'e.g. Follow Up, Quotation, VIP' : 'e.g. Dealer, Project, Hotel'}
-                            className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 text-xs focus:outline-none focus:border-blue-500"
-                          />
+                          {tagModalGroup === 'quick_reply' ? (
+                            <textarea
+                              autoFocus
+                              rows={3}
+                              value={modalTagLabel}
+                              onChange={(e) => setModalTagLabel(e.target.value)}
+                              placeholder="เช่น สวัสดีครับ ยินดีให้บริการครับ..."
+                              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 text-xs focus:outline-none focus:border-blue-500"
+                            />
+                          ) : (
+                            <input
+                              type="text"
+                              autoFocus
+                              value={modalTagLabel}
+                              onChange={(e) => setModalTagLabel(e.target.value)}
+                              placeholder={tagModalGroup === 'lead' ? 'e.g. Follow Up, Quotation, VIP' : 'e.g. Dealer, Project, Hotel'}
+                              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 text-xs focus:outline-none focus:border-blue-500"
+                            />
+                          )}
                         </div>
 
                         {tagModalGroup === 'lead' && (
@@ -989,29 +1064,31 @@ export default function ChatSystemConfigTab({ onNavigateToAccess: _onNavigateToA
                           </div>
                         )}
 
-                        <div>
-                          <label className="block text-xs font-medium text-slate-600 dark:text-zinc-300 mb-1.5">
-                            Color
-                          </label>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            {TAG_SWATCHES.map((c) => (
-                              <button
-                                key={c}
-                                type="button"
-                                onClick={() => setModalTagColor(c)}
-                                className="w-6 h-6 rounded-full cursor-pointer transition-transform"
-                                style={{
-                                  background: c,
-                                  transform: modalTagColor === c ? 'scale(1.15)' : 'scale(1)',
-                                  outline: modalTagColor === c ? '2px solid #0F172A' : 'none',
-                                  outlineOffset: '2px',
-                                }}
-                              />
-                            ))}
+                        {tagModalGroup !== 'quick_reply' && (
+                          <div>
+                            <label className="block text-xs font-medium text-slate-600 dark:text-zinc-300 mb-1.5">
+                              Color
+                            </label>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {TAG_SWATCHES.map((c) => (
+                                <button
+                                  key={c}
+                                  type="button"
+                                  onClick={() => setModalTagColor(c)}
+                                  className="w-6 h-6 rounded-full cursor-pointer transition-transform"
+                                  style={{
+                                    background: c,
+                                    transform: modalTagColor === c ? 'scale(1.15)' : 'scale(1)',
+                                    outline: modalTagColor === c ? '2px solid #0F172A' : 'none',
+                                    outlineOffset: '2px',
+                                  }}
+                                />
+                              ))}
+                            </div>
                           </div>
-                        </div>
+                        )}
 
-                        {modalTagLabel.trim() && (
+                        {modalTagLabel.trim() && tagModalGroup !== 'quick_reply' && (
                           <div className="pt-1 flex items-center gap-2">
                             <span className="text-[11px] text-slate-400">Preview:</span>
                             <span
@@ -1038,7 +1115,7 @@ export default function ChatSystemConfigTab({ onNavigateToAccess: _onNavigateToA
                           disabled={!modalTagLabel.trim()}
                           className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium disabled:opacity-50 cursor-pointer"
                         >
-                          เพิ่มแท็ก
+                          {tagModalGroup === 'quick_reply' ? 'เพิ่มข้อความ' : 'เพิ่มแท็ก'}
                         </button>
                       </div>
                     </div>

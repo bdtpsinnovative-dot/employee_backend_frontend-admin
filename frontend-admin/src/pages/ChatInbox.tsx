@@ -67,14 +67,6 @@ import {
 import { LineIcon, FacebookIcon, InstagramIcon } from './ChatSettings';
 import { predictCustomerTypeFromMessages } from '../utils/customerTypePredictor';
 
-const QUICK_REPLIES = [
-  'สวัสดีครับ ยินดีให้บริการครับ มีอะไรให้เราช่วยดูแลวันนี้ครับ?',
-  'ขออภัยที่ตอบกลับล่าช้าครับ ทางเรากำลังตรวจสอบข้อมูลให้อยู่นะครับ',
-  'ขออนุญาตสอบถามข้อมูลเพิ่มเติม เพื่อประสานงานให้ฝ่ายที่เกี่ยวข้องครับ',
-  'ขอบคุณที่ติดต่อสอบถามเข้ามาครับ หากมีข้อสงสัยเพิ่มเติมสอบถามได้ตลอดเวลานะครับ',
-  'สินค้าชิ้นนี้มีพร้อมส่งครับ จัดส่งได้ภายใน 1-2 วันทำการครับ',
-];
-
 const LEAD_STAGE_TAGS = [
   { value: 'Interest', color: '#2563EB' },
   { value: 'Quality', color: '#D97706' },
@@ -3620,7 +3612,7 @@ export default function ChatInbox() {
                   <span title="คำตอบด่วน" style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
                     <Sparkles size={13} style={{ color: '#F59E0B' }} />
                   </span>
-                  {QUICK_REPLIES.map((reply, idx) => (
+                  {getBrandTags(systemConfig, selectedConv?.brand).quickReplies.map((reply, idx) => (
                     <button
                       key={idx}
                       type="button"

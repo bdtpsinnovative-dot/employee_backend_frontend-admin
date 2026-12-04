@@ -494,6 +494,7 @@ export interface BrandChatConfig {
   group_configs: Record<string, BrandMemberRule>;
   lead_tags?: ChatTagOption[];
   customer_type_tags?: ChatTagOption[];
+  quick_replies?: string[];
 }
 
 export interface ChatSystemConfig {
@@ -512,6 +513,7 @@ export interface ChatSystemConfig {
   brand_configs?: Record<string, BrandChatConfig>;
   lead_tags?: ChatTagOption[];
   customer_type_tags?: ChatTagOption[];
+  quick_replies?: string[];
 }
 
 

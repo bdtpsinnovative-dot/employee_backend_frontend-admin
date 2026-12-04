@@ -664,10 +664,18 @@ export const DEFAULT_CUSTOMER_TYPE_TAGS: ChatTagOption[] = [
   { label: 'Constructor', color: '#EA580C' },
 ];
 
+export const DEFAULT_QUICK_REPLIES: string[] = [
+  'สวัสดีครับ ยินดีให้บริการครับ มีอะไรให้เราช่วยดูแลวันนี้ครับ?',
+  'ขออภัยที่ตอบกลับล่าช้าครับ ทางเรากำลังตรวจสอบข้อมูลให้อยู่นะครับ',
+  'ขออนุญาตสอบถามข้อมูลเพิ่มเติม เพื่อประสานงานให้ฝ่ายที่เกี่ยวข้องครับ',
+  'ขอบคุณที่ติดต่อสอบถามเข้ามาครับ หากมีข้อสงสัยเพิ่มเติมสอบถามได้ตลอดเวลานะครับ',
+  'สินค้าชิ้นนี้มีพร้อมส่งครับ จัดส่งได้ภายใน 1-2 วันทำการครับ',
+];
+
 export function getBrandTags(
   systemConfig: ChatSystemConfig,
   brandSlug?: string | null
-): { leadTags: ChatTagOption[]; customerTypeTags: ChatTagOption[] } {
+): { leadTags: ChatTagOption[]; customerTypeTags: ChatTagOption[]; quickReplies: string[] } {
   const norm = normalizeBrandSlug(brandSlug);
   const brandCfg = norm && systemConfig.brand_configs ? systemConfig.brand_configs[norm] : undefined;
   const leadTags =
@@ -682,7 +690,13 @@ export function getBrandTags(
       : systemConfig.customer_type_tags && systemConfig.customer_type_tags.length > 0
       ? systemConfig.customer_type_tags
       : DEFAULT_CUSTOMER_TYPE_TAGS;
-  return { leadTags, customerTypeTags };
+  const quickReplies =
+    brandCfg?.quick_replies && brandCfg.quick_replies.length > 0
+      ? brandCfg.quick_replies
+      : systemConfig.quick_replies && systemConfig.quick_replies.length > 0
+      ? systemConfig.quick_replies
+      : DEFAULT_QUICK_REPLIES;
+  return { leadTags, customerTypeTags, quickReplies };
 }
 
 export function getBrandChatConfig(
