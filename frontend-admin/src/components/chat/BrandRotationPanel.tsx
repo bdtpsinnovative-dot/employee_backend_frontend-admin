@@ -689,20 +689,6 @@ export default function BrandRotationPanel({
                             </div>
                           )}
 
-                          <label className="flex items-center gap-1 text-xs text-slate-400">
-                            <span>สูงสุด</span>
-                            <input
-                              type="number"
-                              min={0}
-                              placeholder="∞"
-                              value={rule.max_active_chats || ''}
-                              onChange={(e) =>
-                                updateGroupRule(g.id, { max_active_chats: Math.max(0, Number(e.target.value) || 0) })
-                              }
-                              className="w-12 px-1.5 py-1 rounded border border-slate-200 dark:border-zinc-700 text-xs text-center"
-                            />
-                          </label>
-
                           <button
                             type="button"
                             onClick={() => updateGroupRule(g.id, { is_paused: !rule.is_paused })}
@@ -822,20 +808,6 @@ export default function BrandRotationPanel({
                             </span>
                           </div>
                         )}
-
-                        <label className="flex items-center gap-1 text-xs text-slate-400">
-                          <span>สูงสุด</span>
-                          <input
-                            type="number"
-                            min={0}
-                            placeholder="∞"
-                            value={rule.max_active_chats || ''}
-                            onChange={(e) =>
-                              updateAgentRule(id, { max_active_chats: Math.max(0, Number(e.target.value) || 0) })
-                            }
-                            className="w-12 px-1.5 py-1 rounded border border-slate-200 dark:border-zinc-700 text-xs text-center"
-                          />
-                        </label>
 
                         <button
                           type="button"
