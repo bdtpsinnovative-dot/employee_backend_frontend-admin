@@ -369,30 +369,104 @@ func (s *ChatNotificationService) SendOutboundMessage(ctx context.Context, input
 	case "line":
 		endpoint = "https://api.line.me/v2/bot/message/push"
 		authHeader = "Bearer " + accessToken
-		var lineMessages []map[string]string
+		var lineMessages []map[string]interface{}
 		if msgType == "image" && mediaURL != "" {
-			lineMessages = append(lineMessages, map[string]string{
+			lineMessages = append(lineMessages, map[string]interface{}{
 				"type":               "image",
 				"originalContentUrl": mediaURL,
 				"previewImageUrl":    mediaURL,
 			})
 			if content != "" && content != "📷 [รูปภาพ]" && !strings.HasPrefix(content, "📷") {
-				lineMessages = append(lineMessages, map[string]string{
+				lineMessages = append(lineMessages, map[string]interface{}{
 					"type": "text",
 					"text": content,
 				})
 			}
 		} else if msgType == "file" && mediaURL != "" {
-			textOut := mediaURL
-			if content != "" {
-				textOut = content + "\n" + mediaURL
+			fileLabel := strings.TrimSpace(content)
+			fileLabel = strings.TrimPrefix(fileLabel, "📎 [ไฟล์:")
+			fileLabel = strings.TrimSuffix(fileLabel, "]")
+			fileLabel = strings.TrimSpace(fileLabel)
+			if fileLabel == "" {
+				fileLabel = "เอกสารแนบ"
 			}
-			lineMessages = append(lineMessages, map[string]string{
-				"type": "text",
-				"text": textOut,
+			altText := "📎 ส่งไฟล์: " + fileLabel
+			if len([]rune(altText)) > 380 {
+				altText = string([]rune(altText)[:380]) + "..."
+			}
+			lineMessages = append(lineMessages, map[string]interface{}{
+				"type":    "flex",
+				"altText": altText,
+				"contents": map[string]interface{}{
+					"type": "bubble",
+					"size": "kilo",
+					"body": map[string]interface{}{
+						"type":            "box",
+						"layout":          "vertical",
+						"spacing":         "sm",
+						"paddingAll":      "16px",
+						"backgroundColor": "#FFFFFF",
+						"contents": []map[string]interface{}{
+							{
+								"type":            "box",
+								"layout":          "horizontal",
+								"alignItems":      "center",
+								"spacing":         "sm",
+								"contents": []map[string]interface{}{
+									{
+										"type":            "box",
+										"layout":          "vertical",
+										"backgroundColor": "#EFF6FF",
+										"cornerRadius":    "8px",
+										"paddingAll":      "8px",
+										"flex":            0,
+										"contents": []map[string]interface{}{
+											{
+												"type":   "text",
+												"text":   "FILE",
+												"size":   "xxs",
+												"weight": "bold",
+												"color":  "#1D4ED8",
+											},
+										},
+									},
+									{
+										"type":   "text",
+										"text":   fileLabel,
+										"weight": "bold",
+										"size":   "sm",
+										"color":  "#111827",
+										"wrap":   true,
+										"maxLines": 2,
+										"flex":   1,
+									},
+								},
+							},
+						},
+					},
+					"footer": map[string]interface{}{
+						"type":       "box",
+						"layout":     "vertical",
+						"paddingAll": "12px",
+						"paddingTop": "0px",
+						"contents": []map[string]interface{}{
+							{
+								"type":   "button",
+								"style":  "primary",
+								"color":  "#2563EB",
+								"height": "sm",
+								"action": map[string]interface{}{
+									"type":  "uri",
+									"label": "เปิดดู / ดาวน์โหลดไฟล์",
+									"uri":   mediaURL,
+								},
+							},
+						},
+					},
+				},
 			})
 		} else {
-			lineMessages = append(lineMessages, map[string]string{
+			lineMessages = append(lineMessages, map[string]interface{}{
 				"type": "text",
 				"text": content,
 			})
