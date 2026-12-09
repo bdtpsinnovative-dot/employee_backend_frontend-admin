@@ -170,6 +170,8 @@ export default function ChatInbox() {
   const [pendingAttachments, setPendingAttachments] = useState<
     Array<{ id: string; file: File; previewUrl: string | null; isImage: boolean }>
   >([]);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const dragCounterRef = useRef(0);
   const chatFileInputRef = useRef<HTMLInputElement>(null);
 
   const queueChatFiles = (files: FileList | File[]) => {
@@ -2631,7 +2633,64 @@ export default function ChatInbox() {
 
         {/* ================= RIGHT PANEL: CHAT ROOM ================= */}
         {selectedConv ? (
-          <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+          <div
+            onDragEnter={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              dragCounterRef.current += 1;
+              if (e.dataTransfer?.types?.includes('Files')) {
+                setIsDraggingFiles(true);
+              }
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onDragLeave={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+              if (dragCounterRef.current === 0) {
+                setIsDraggingFiles(false);
+              }
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              dragCounterRef.current = 0;
+              setIsDraggingFiles(false);
+              if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+                queueChatFiles(e.dataTransfer.files);
+              }
+            }}
+            style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, position: 'relative' }}
+          >
+            {isDraggingFiles && (
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: '10px',
+                  zIndex: 50,
+                  borderRadius: '16px',
+                  border: '2px dashed var(--blue)',
+                  background: 'rgba(239, 246, 255, 0.92)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  pointerEvents: 'none',
+                }}
+              >
+                <ImageIcon size={36} style={{ color: 'var(--blue)' }} />
+                <div style={{ fontSize: '0.95rem', fontWeight: 700, color: '#1D4ED8' }}>
+                  ปล่อยรูปภาพหรือไฟล์ที่นี่เพื่อแนบส่ง
+                </div>
+                <div style={{ fontSize: '0.78rem', color: '#475569' }}>
+                  รองรับหลายไฟล์พร้อมกัน · ตรวจสอบตัวอย่างก่อนกดส่งได้
+                </div>
+              </div>
+            )}
             {/* Chat Room Header */}
             <div
               style={{
@@ -4106,7 +4165,7 @@ export default function ChatInbox() {
                       void handleSendMessage();
                     }
                   }}
-                  placeholder="พิมพ์ข้อความตอบกลับ... (Enter ส่ง · Ctrl+V วางรูป)"
+                  placeholder="พิมพ์ข้อความตอบกลับ... (Enter ส่ง · ลากวาง หรือ Ctrl+V วางรูป)"
                   rows={1}
                   style={{
                     flex: 1,
