@@ -3878,12 +3878,9 @@ export default function ChatInbox() {
               return (
             <div
               style={{
-                padding: '12px 16px',
+                padding: '10px 16px 12px',
                 borderTop: '1px solid var(--border)',
                 background: 'var(--surface)',
-                display: 'flex',
-                gap: '10px',
-                alignItems: 'flex-end',
               }}
             >
               <input
@@ -3897,91 +3894,114 @@ export default function ChatInbox() {
                   if (f) void handleSendMedia(f);
                 }}
               />
-              <button
-                type="button"
-                onClick={() => chatFileInputRef.current?.click()}
-                disabled={uploadingMedia || sending}
-                title="แนบรูปภาพหรือไฟล์ (หรือ Ctrl+V วางรูปได้)"
+              <div
                 style={{
-                  height: '46px',
-                  width: '46px',
-                  flexShrink: 0,
-                  borderRadius: '8px',
-                  border: '1px solid var(--border)',
-                  background: 'var(--surface-muted)',
-                  color: 'var(--text-secondary)',
-                  cursor: uploadingMedia || sending ? 'not-allowed' : 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                {uploadingMedia ? (
-                  <Loader2 size={18} className="animate-spin" />
-                ) : (
-                  <ImageIcon size={18} />
-                )}
-              </button>
-              <textarea
-                value={inputMessage}
-                onChange={(e) => setInputMessage(e.target.value)}
-                onPaste={(e) => {
-                  const items = e.clipboardData?.items;
-                  if (!items) return;
-                  for (let i = 0; i < items.length; i++) {
-                    const item = items[i];
-                    if (item.kind === 'file') {
-                      const pastedFile = item.getAsFile();
-                      if (pastedFile) {
-                        e.preventDefault();
-                        void handleSendMedia(pastedFile);
-                        return;
-                      }
-                    }
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    void handleSendMessage();
-                  }
-                }}
-                placeholder="พิมพ์ข้อความตอบกลับลูกค้า (กด Enter เพื่อส่ง หรือ Ctrl+V วางรูป)..."
-                rows={2}
-                style={{
-                  flex: 1,
-                  padding: '8px 12px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border)',
-                  background: 'var(--surface-muted)',
-                  color: 'var(--text-primary)',
-                  fontSize: '0.88rem',
-                  resize: 'none',
-                  outline: 'none',
-                }}
-              />
-
-              <button
-                onClick={() => void handleSendMessage()}
-                disabled={!inputMessage.trim() || sending}
-                style={{
-                  height: '46px',
-                  padding: '0 18px',
-                  borderRadius: '8px',
-                  border: 'none',
-                  background: inputMessage.trim() && !sending ? 'var(--blue)' : 'var(--border-strong)',
-                  color: '#ffffff',
-                  fontWeight: 600,
-                  cursor: inputMessage.trim() && !sending ? 'pointer' : 'not-allowed',
                   display: 'flex',
                   alignItems: 'center',
                   gap: '6px',
-                  fontSize: '0.88rem',
+                  padding: '5px 6px 5px 8px',
+                  borderRadius: '14px',
+                  border: '1px solid var(--border)',
+                  background: 'var(--surface-muted)',
                 }}
               >
-                <Send size={16} />
-                <span>ส่ง</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => chatFileInputRef.current?.click()}
+                  disabled={uploadingMedia || sending}
+                  title="แนบรูปภาพหรือไฟล์ (หรือ Ctrl+V วางรูปได้)"
+                  style={{
+                    height: '36px',
+                    width: '36px',
+                    flexShrink: 0,
+                    borderRadius: '10px',
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--text-secondary)',
+                    cursor: uploadingMedia || sending ? 'not-allowed' : 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    transition: 'background 0.15s ease, color 0.15s ease',
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.background = 'rgba(0,0,0,0.05)';
+                    e.currentTarget.style.color = 'var(--blue)';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = 'transparent';
+                    e.currentTarget.style.color = 'var(--text-secondary)';
+                  }}
+                >
+                  {uploadingMedia ? (
+                    <Loader2 size={18} className="animate-spin" />
+                  ) : (
+                    <ImageIcon size={18} />
+                  )}
+                </button>
+                <textarea
+                  value={inputMessage}
+                  onChange={(e) => setInputMessage(e.target.value)}
+                  onPaste={(e) => {
+                    const items = e.clipboardData?.items;
+                    if (!items) return;
+                    for (let i = 0; i < items.length; i++) {
+                      const item = items[i];
+                      if (item.kind === 'file') {
+                        const pastedFile = item.getAsFile();
+                        if (pastedFile) {
+                          e.preventDefault();
+                          void handleSendMedia(pastedFile);
+                          return;
+                        }
+                      }
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSendMessage();
+                    }
+                  }}
+                  placeholder="พิมพ์ข้อความตอบกลับ... (Enter ส่ง · Ctrl+V วางรูป)"
+                  rows={1}
+                  style={{
+                    flex: 1,
+                    padding: '7px 4px',
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--text-primary)',
+                    fontSize: '0.88rem',
+                    lineHeight: 1.4,
+                    maxHeight: '96px',
+                    resize: 'none',
+                    outline: 'none',
+                  }}
+                />
+                <button
+                  onClick={() => void handleSendMessage()}
+                  disabled={!inputMessage.trim() || sending}
+                  style={{
+                    height: '36px',
+                    padding: '0 14px',
+                    flexShrink: 0,
+                    borderRadius: '10px',
+                    border: 'none',
+                    background: inputMessage.trim() && !sending ? 'var(--blue)' : 'var(--border-strong)',
+                    color: '#ffffff',
+                    fontWeight: 600,
+                    cursor: inputMessage.trim() && !sending ? 'pointer' : 'not-allowed',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    fontSize: '0.84rem',
+                    transition: 'background 0.15s ease',
+                  }}
+                >
+                  <Send size={14} />
+                  <span>ส่ง</span>
+                </button>
+              </div>
             </div>
               );
             })()}
