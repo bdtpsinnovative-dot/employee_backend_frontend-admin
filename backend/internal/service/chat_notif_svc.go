@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -287,6 +288,8 @@ func (s *ChatNotificationService) HandleIncomingMessage(ctx context.Context, inp
 type ChatSendOutboundInput struct {
 	ConversationID string `json:"conversation_id"`
 	Content        string `json:"content"`
+	MessageType    string `json:"message_type"` // "text" | "image" | "file"
+	MediaURL       string `json:"media_url"`
 }
 
 type ChatSendOutboundOutput struct {
@@ -304,8 +307,21 @@ func (s *ChatNotificationService) SendOutboundMessage(ctx context.Context, input
 	}
 
 	content := strings.TrimSpace(input.Content)
-	if content == "" {
-		return nil, fmt.Errorf("content is required")
+	msgType := strings.ToLower(strings.TrimSpace(input.MessageType))
+	if msgType == "" {
+		msgType = "text"
+	}
+	mediaURL := strings.TrimSpace(input.MediaURL)
+	if strings.HasPrefix(mediaURL, "r2://") {
+		publicBase := strings.TrimRight(strings.TrimSpace(os.Getenv("R2_PUBLIC_URL")), "/")
+		if publicBase == "" {
+			publicBase = "https://pub-2a877f7cc07b481ca09dec82cb240465.r2.dev"
+		}
+		mediaURL = publicBase + "/" + strings.TrimPrefix(mediaURL, "r2://")
+	}
+
+	if content == "" && mediaURL == "" {
+		return nil, fmt.Errorf("content or media_url is required")
 	}
 
 	var platform, platformUserID, brand string
@@ -353,24 +369,79 @@ func (s *ChatNotificationService) SendOutboundMessage(ctx context.Context, input
 	case "line":
 		endpoint = "https://api.line.me/v2/bot/message/push"
 		authHeader = "Bearer " + accessToken
-		payloadBytes, _ = json.Marshal(map[string]interface{}{
-			"to": platformUserID,
-			"messages": []map[string]string{
-				{
+		var lineMessages []map[string]string
+		if msgType == "image" && mediaURL != "" {
+			lineMessages = append(lineMessages, map[string]string{
+				"type":               "image",
+				"originalContentUrl": mediaURL,
+				"previewImageUrl":    mediaURL,
+			})
+			if content != "" && content != "📷 [รูปภาพ]" && !strings.HasPrefix(content, "📷") {
+				lineMessages = append(lineMessages, map[string]string{
 					"type": "text",
 					"text": content,
-				},
-			},
+				})
+			}
+		} else if msgType == "file" && mediaURL != "" {
+			textOut := mediaURL
+			if content != "" {
+				textOut = content + "\n" + mediaURL
+			}
+			lineMessages = append(lineMessages, map[string]string{
+				"type": "text",
+				"text": textOut,
+			})
+		} else {
+			lineMessages = append(lineMessages, map[string]string{
+				"type": "text",
+				"text": content,
+			})
+		}
+		payloadBytes, _ = json.Marshal(map[string]interface{}{
+			"to":       platformUserID,
+			"messages": lineMessages,
 		})
 	case "facebook", "instagram":
 		endpoint = "https://graph.facebook.com/v21.0/me/messages?access_token=" + url.QueryEscape(accessToken)
+		var msgObj map[string]interface{}
+		if msgType == "image" && mediaURL != "" {
+			msgObj = map[string]interface{}{
+				"attachment": map[string]interface{}{
+					"type": "image",
+					"payload": map[string]interface{}{
+						"url":         mediaURL,
+						"is_reusable": true,
+					},
+				},
+			}
+		} else if msgType == "file" && mediaURL != "" && platform == "facebook" {
+			msgObj = map[string]interface{}{
+				"attachment": map[string]interface{}{
+					"type": "file",
+					"payload": map[string]interface{}{
+						"url":         mediaURL,
+						"is_reusable": true,
+					},
+				},
+			}
+		} else if msgType == "file" && mediaURL != "" {
+			textOut := mediaURL
+			if content != "" {
+				textOut = content + "\n" + mediaURL
+			}
+			msgObj = map[string]interface{}{
+				"text": textOut,
+			}
+		} else {
+			msgObj = map[string]interface{}{
+				"text": content,
+			}
+		}
 		payloadBytes, _ = json.Marshal(map[string]interface{}{
 			"recipient": map[string]string{
 				"id": platformUserID,
 			},
-			"message": map[string]string{
-				"text": content,
-			},
+			"message":        msgObj,
 			"messaging_type": "RESPONSE",
 		})
 	default:

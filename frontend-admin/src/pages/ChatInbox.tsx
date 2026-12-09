@@ -21,6 +21,8 @@ import {
   Edit2,
   FileText,
   ExternalLink,
+  Image as ImageIcon,
+  Loader2,
   Shuffle,
   ShieldAlert,
   ChevronDown,
@@ -34,7 +36,7 @@ import {
 import { supabase } from '../lib/supabase';
 import api from '../api';
 import type { ChatConversation, ChatMessage, ChatChannel, User, ChatRoutingGroup, ChatCareGroup, ChatAccessUser, ChatSystemConfig } from '../types';
-import { fetchUsers, fetchMe } from '../services/adminApi';
+import { fetchUsers, fetchMe, uploadFile } from '../services/adminApi';
 import { avatarUrl } from '../components/tasks/taskUtils';
 import ChatQAReviewModal from '../components/chat/ChatQAReviewModal';
 import { updateConversationDealOutcome, formatCurrencyTHB } from '../services/chatAnalyticsService';
@@ -164,6 +166,8 @@ export default function ChatInbox() {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [inputMessage, setInputMessage] = useState('');
   const [sending, setSending] = useState(false);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const chatFileInputRef = useRef<HTMLInputElement>(null);
 
   // Filters & Search (persisted in URL search params across page refreshes)
   const {
@@ -731,6 +735,126 @@ export default function ChatInbox() {
       setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
     } finally {
       setSending(false);
+    }
+  };
+
+  const resolveChatMediaUrl = (rawUrl: string): string => {
+    const trimmed = (rawUrl || '').trim();
+    if (trimmed.startsWith('r2://')) {
+      return trimmed.replace('r2://', 'https://pub-2a877f7cc07b481ca09dec82cb240465.r2.dev/');
+    }
+    return trimmed;
+  };
+
+  const handleSendMedia = async (file: File) => {
+    if (!selectedConv || uploadingMedia || sending) return;
+    if (file.size > 20 * 1024 * 1024) {
+      alert('ขนาดไฟล์ต้องไม่เกิน 20 MB ครับ');
+      return;
+    }
+
+    const isImage = file.type.startsWith('image/');
+    const messageType: 'image' | 'file' = isImage ? 'image' : 'file';
+    const content = isImage ? '📷 [รูปภาพ]' : `📎 [ไฟล์: ${file.name}]`;
+
+    setUploadingMedia(true);
+    const senderId = currentUser?.id || null;
+    const senderName = currentUser
+      ? (currentUser.nickname || currentUser.first_name || `${currentUser.first_name || ''} ${currentUser.last_name || ''}`.trim() || 'แอดมิน')
+      : 'แอดมิน';
+    const senderAvatar = currentUser?.avatar_url || null;
+    const optimisticId = `temp-media-${Date.now()}`;
+
+    try {
+      const uploaded = await uploadFile(file, { confirmCompression: false });
+      const mediaUrl = resolveChatMediaUrl(uploaded?.url || '');
+      if (!mediaUrl) {
+        throw new Error('ไม่ได้รับ URL ไฟล์จากเซิร์ฟเวอร์');
+      }
+
+      const optimisticMsg: ChatMessage = {
+        id: optimisticId,
+        conversation_id: selectedConv.id,
+        sender_type: 'agent',
+        sender_id: senderId,
+        sender_name: senderName,
+        sender_avatar: senderAvatar,
+        message_type: messageType,
+        content,
+        media_url: mediaUrl,
+        created_at: new Date().toISOString(),
+        status: 'sending',
+      };
+      setMessages((prev) => [...prev, optimisticMsg]);
+
+      const { data: savedMsg, error: dbError } = await supabase
+        .from('chat_messages')
+        .insert({
+          conversation_id: selectedConv.id,
+          sender_type: 'agent',
+          sender_id: senderId,
+          sender_name: senderName,
+          sender_avatar: senderAvatar,
+          message_type: messageType,
+          content,
+          media_url: mediaUrl,
+          status: 'sent',
+          metadata: {
+            sender_id: senderId,
+            sender_auth_id: currentUser?.auth_id || null,
+          },
+        })
+        .select()
+        .single();
+
+      if (dbError) throw dbError;
+
+      setMessages((prev) =>
+        prev.map((m) => (m.id === optimisticId ? (savedMsg as ChatMessage) : m))
+      );
+
+      const convUpdate: Record<string, any> = {
+        last_message: content,
+        last_message_at: new Date().toISOString(),
+        status: 'active',
+      };
+      const convBrandCfg = getBrandChatConfig(systemConfig, selectedConv.brand);
+      if (convBrandCfg.auto_assign_first_responder && !selectedConv.assigned_to && currentUser) {
+        convUpdate.assigned_to = currentUser.id;
+        convUpdate.assigned_name = senderName;
+      }
+
+      await supabase
+        .from('chat_conversations')
+        .update(convUpdate)
+        .eq('id', selectedConv.id);
+
+      if (convUpdate.assigned_to) {
+        setSelectedConv((prev) => (prev ? { ...prev, ...convUpdate } : null));
+        setConversations((prev) =>
+          prev.map((c) => (c.id === selectedConv.id ? { ...c, ...convUpdate } : c))
+        );
+      }
+
+      try {
+        await api.post('/api/chat/send', {
+          conversation_id: selectedConv.id,
+          content,
+          message_type: messageType,
+          media_url: mediaUrl,
+        });
+      } catch (sendErr: any) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === savedMsg.id ? { ...m, status: 'failed' } : m))
+        );
+        alert('อัปโหลดและบันทึกไฟล์แล้ว แต่ส่งออกไปหาลูกค้าไม่สำเร็จ: ' + (sendErr?.message || 'Unknown error'));
+      }
+    } catch (err: any) {
+      console.error('Failed to send media:', err);
+      alert('ส่งรูป/ไฟล์ไม่สำเร็จ: ' + (err?.message || 'Unknown error'));
+      setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
+    } finally {
+      setUploadingMedia(false);
     }
   };
 
@@ -3762,16 +3886,67 @@ export default function ChatInbox() {
                 alignItems: 'flex-end',
               }}
             >
+              <input
+                ref={chatFileInputRef}
+                type="file"
+                accept="image/*,.pdf,.doc,.docx,.xls,.xlsx"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (f) void handleSendMedia(f);
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => chatFileInputRef.current?.click()}
+                disabled={uploadingMedia || sending}
+                title="แนบรูปภาพหรือไฟล์ (หรือ Ctrl+V วางรูปได้)"
+                style={{
+                  height: '46px',
+                  width: '46px',
+                  flexShrink: 0,
+                  borderRadius: '8px',
+                  border: '1px solid var(--border)',
+                  background: 'var(--surface-muted)',
+                  color: 'var(--text-secondary)',
+                  cursor: uploadingMedia || sending ? 'not-allowed' : 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                {uploadingMedia ? (
+                  <Loader2 size={18} className="animate-spin" />
+                ) : (
+                  <ImageIcon size={18} />
+                )}
+              </button>
               <textarea
                 value={inputMessage}
                 onChange={(e) => setInputMessage(e.target.value)}
+                onPaste={(e) => {
+                  const items = e.clipboardData?.items;
+                  if (!items) return;
+                  for (let i = 0; i < items.length; i++) {
+                    const item = items[i];
+                    if (item.kind === 'file') {
+                      const pastedFile = item.getAsFile();
+                      if (pastedFile) {
+                        e.preventDefault();
+                        void handleSendMedia(pastedFile);
+                        return;
+                      }
+                    }
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
                     void handleSendMessage();
                   }
                 }}
-                placeholder="พิมพ์ข้อความตอบกลับลูกค้า (กด Enter เพื่อส่ง)..."
+                placeholder="พิมพ์ข้อความตอบกลับลูกค้า (กด Enter เพื่อส่ง หรือ Ctrl+V วางรูป)..."
                 rows={2}
                 style={{
                   flex: 1,
