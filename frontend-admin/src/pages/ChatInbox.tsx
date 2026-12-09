@@ -167,7 +167,39 @@ export default function ChatInbox() {
   const [inputMessage, setInputMessage] = useState('');
   const [sending, setSending] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [pendingAttachments, setPendingAttachments] = useState<
+    Array<{ id: string; file: File; previewUrl: string | null; isImage: boolean }>
+  >([]);
   const chatFileInputRef = useRef<HTMLInputElement>(null);
+
+  const queueChatFiles = (files: FileList | File[]) => {
+    const arr = Array.from(files);
+    const next: Array<{ id: string; file: File; previewUrl: string | null; isImage: boolean }> = [];
+    for (const file of arr) {
+      if (file.size > 20 * 1024 * 1024) {
+        alert(`ไฟล์ "${file.name}" มีขนาดเกิน 20 MB ครับ`);
+        continue;
+      }
+      const isImage = file.type.startsWith('image/');
+      next.push({
+        id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        file,
+        previewUrl: isImage ? URL.createObjectURL(file) : null,
+        isImage,
+      });
+    }
+    if (next.length > 0) {
+      setPendingAttachments((prev) => [...prev, ...next]);
+    }
+  };
+
+  const removePendingAttachment = (id: string) => {
+    setPendingAttachments((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.id !== id);
+    });
+  };
 
   // Filters & Search (persisted in URL search params across page refreshes)
   const {
@@ -608,11 +640,23 @@ export default function ChatInbox() {
 
   // 4. Send Message Handler
   const handleSendMessage = async (textToSend?: string) => {
-    const content = (textToSend || inputMessage).trim();
-    if (!content || !selectedConv || sending) return;
+    const content = (textToSend ?? inputMessage).trim();
+    const attachmentsToSend = textToSend !== undefined ? [] : [...pendingAttachments];
+    if ((!content && attachmentsToSend.length === 0) || !selectedConv || sending || uploadingMedia) return;
+
+    if (attachmentsToSend.length > 0) {
+      setPendingAttachments([]);
+      for (const item of attachmentsToSend) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        await handleSendMedia(item.file);
+      }
+      if (!content) return;
+    }
 
     setSending(true);
-    setInputMessage('');
+    if (textToSend === undefined) {
+      setInputMessage('');
+    }
 
     // Determine sender UID (id/auth_id), display name and avatar from currentUser
     const senderId = currentUser?.id || null;
@@ -747,7 +791,7 @@ export default function ChatInbox() {
   };
 
   const handleSendMedia = async (file: File) => {
-    if (!selectedConv || uploadingMedia || sending) return;
+    if (!selectedConv) return;
     if (file.size > 20 * 1024 * 1024) {
       alert('ขนาดไฟล์ต้องไม่เกิน 20 MB ครับ');
       return;
@@ -3886,14 +3930,112 @@ export default function ChatInbox() {
               <input
                 ref={chatFileInputRef}
                 type="file"
+                multiple
                 accept="image/*,.pdf,.doc,.docx,.xls,.xlsx"
                 style={{ display: 'none' }}
                 onChange={(e) => {
-                  const f = e.target.files?.[0];
+                  if (e.target.files && e.target.files.length > 0) {
+                    queueChatFiles(e.target.files);
+                  }
                   e.target.value = '';
-                  if (f) void handleSendMedia(f);
                 }}
               />
+              {pendingAttachments.length > 0 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    flexWrap: 'wrap',
+                    marginBottom: '8px',
+                    padding: '6px 8px',
+                    borderRadius: '10px',
+                    background: 'var(--surface-muted)',
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  {pendingAttachments.map((att) => (
+                    <div
+                      key={att.id}
+                      style={{
+                        position: 'relative',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        borderRadius: '8px',
+                        overflow: 'visible',
+                      }}
+                    >
+                      {att.isImage && att.previewUrl ? (
+                        <img
+                          src={att.previewUrl}
+                          alt={att.file.name}
+                          style={{
+                            width: '54px',
+                            height: '54px',
+                            objectFit: 'cover',
+                            borderRadius: '8px',
+                            border: '1px solid var(--border)',
+                            display: 'block',
+                          }}
+                        />
+                      ) : (
+                        <div
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '6px 10px',
+                            borderRadius: '8px',
+                            background: 'var(--surface)',
+                            border: '1px solid var(--border)',
+                            fontSize: '0.76rem',
+                            color: 'var(--text-primary)',
+                            maxWidth: '150px',
+                          }}
+                        >
+                          <FileText size={14} style={{ flexShrink: 0, color: 'var(--blue)' }} />
+                          <span
+                            style={{
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {att.file.name}
+                          </span>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => removePendingAttachment(att.id)}
+                        title="ลบไฟล์นี้"
+                        style={{
+                          position: 'absolute',
+                          top: '-6px',
+                          right: '-6px',
+                          width: '18px',
+                          height: '18px',
+                          borderRadius: '50%',
+                          border: 'none',
+                          background: '#ef4444',
+                          color: '#ffffff',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: 'pointer',
+                          padding: 0,
+                          boxShadow: '0 1px 3px rgba(0,0,0,0.25)',
+                        }}
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  ))}
+                  <span style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', marginLeft: 'auto' }}>
+                    เลือกแล้ว {pendingAttachments.length} รายการ (กด ส่ง เพื่อส่ง)
+                  </span>
+                </div>
+              )}
               <div
                 style={{
                   display: 'flex',
@@ -3909,7 +4051,7 @@ export default function ChatInbox() {
                   type="button"
                   onClick={() => chatFileInputRef.current?.click()}
                   disabled={uploadingMedia || sending}
-                  title="แนบรูปภาพหรือไฟล์ (หรือ Ctrl+V วางรูปได้)"
+                  title="เลือกรูปภาพหรือไฟล์ (เลือกได้หลายรูป · หรือ Ctrl+V วางรูป)"
                   style={{
                     height: '36px',
                     width: '36px',
@@ -3945,16 +4087,17 @@ export default function ChatInbox() {
                   onPaste={(e) => {
                     const items = e.clipboardData?.items;
                     if (!items) return;
+                    const pasted: File[] = [];
                     for (let i = 0; i < items.length; i++) {
                       const item = items[i];
                       if (item.kind === 'file') {
                         const pastedFile = item.getAsFile();
-                        if (pastedFile) {
-                          e.preventDefault();
-                          void handleSendMedia(pastedFile);
-                          return;
-                        }
+                        if (pastedFile) pasted.push(pastedFile);
                       }
+                    }
+                    if (pasted.length > 0) {
+                      e.preventDefault();
+                      queueChatFiles(pasted);
                     }
                   }}
                   onKeyDown={(e) => {
@@ -3980,17 +4123,23 @@ export default function ChatInbox() {
                 />
                 <button
                   onClick={() => void handleSendMessage()}
-                  disabled={!inputMessage.trim() || sending}
+                  disabled={(!inputMessage.trim() && pendingAttachments.length === 0) || sending || uploadingMedia}
                   style={{
                     height: '36px',
                     padding: '0 14px',
                     flexShrink: 0,
                     borderRadius: '10px',
                     border: 'none',
-                    background: inputMessage.trim() && !sending ? 'var(--blue)' : 'var(--border-strong)',
+                    background:
+                      (inputMessage.trim() || pendingAttachments.length > 0) && !sending && !uploadingMedia
+                        ? 'var(--blue)'
+                        : 'var(--border-strong)',
                     color: '#ffffff',
                     fontWeight: 600,
-                    cursor: inputMessage.trim() && !sending ? 'pointer' : 'not-allowed',
+                    cursor:
+                      (inputMessage.trim() || pendingAttachments.length > 0) && !sending && !uploadingMedia
+                        ? 'pointer'
+                        : 'not-allowed',
                     display: 'flex',
                     alignItems: 'center',
                     gap: '5px',
@@ -3999,7 +4148,7 @@ export default function ChatInbox() {
                   }}
                 >
                   <Send size={14} />
-                  <span>ส่ง</span>
+                  <span>{uploadingMedia ? 'กำลังส่ง...' : 'ส่ง'}</span>
                 </button>
               </div>
             </div>
