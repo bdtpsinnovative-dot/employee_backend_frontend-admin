@@ -457,7 +457,7 @@ func (s *ChatNotificationService) SendOutboundMessage(ctx context.Context, input
 								"height": "sm",
 								"action": map[string]interface{}{
 									"type":  "uri",
-									"label": "เปิดดู / ดาวน์โหลดไฟล์",
+									"label": "เปิดดู / ดาวน์โหลด",
 									"uri":   mediaURL,
 								},
 							},
