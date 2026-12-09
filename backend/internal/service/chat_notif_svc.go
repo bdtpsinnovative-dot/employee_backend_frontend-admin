@@ -401,26 +401,6 @@ func (s *ChatNotificationService) SendOutboundMessage(ctx context.Context, input
 
 	log.Printf("[ChatSendOutbound] Sent via %s (%s) to %s (channel=%s)", platform, brand, platformUserID, channelID)
 
-	// Best-effort: for Facebook, pass thread control to Meta Page Inbox (263902037430900)
-	// so Meta Business Suite stays synced when Handover Protocol is enabled.
-	if platform == "facebook" {
-		passEndpoint := "https://graph.facebook.com/v21.0/me/pass_thread_control?access_token=" + url.QueryEscape(accessToken)
-		passPayload, _ := json.Marshal(map[string]interface{}{
-			"recipient":     map[string]string{"id": platformUserID},
-			"target_app_id": "263902037430900",
-		})
-		if passReq, passErr := http.NewRequestWithContext(ctx, http.MethodPost, passEndpoint, bytes.NewReader(passPayload)); passErr == nil {
-			passReq.Header.Set("Content-Type", "application/json")
-			if passResp, doErr := client.Do(passReq); doErr == nil {
-				passBody, _ := io.ReadAll(io.LimitReader(passResp.Body, 1024))
-				passResp.Body.Close()
-				if passResp.StatusCode < 200 || passResp.StatusCode >= 300 {
-					log.Printf("[ChatSendOutbound] pass_thread_control skipped/failed (%d): %s", passResp.StatusCode, string(passBody))
-				}
-			}
-		}
-	}
-
 	return &ChatSendOutboundOutput{
 		Success:  true,
 		Platform: platform,
