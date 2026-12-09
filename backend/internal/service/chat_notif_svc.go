@@ -341,14 +341,15 @@ func (s *ChatNotificationService) SendOutboundMessage(ctx context.Context, input
 		return nil, fmt.Errorf("conversation has no platform_user_id")
 	}
 
-	var channelID, accessToken string
+	var channelID, accessToken, brandName, brandLogo string
 	err = s.db.QueryRowContext(ctx, `
-		SELECT COALESCE(channel_id, ''), COALESCE(channel_access_token, '')
+		SELECT COALESCE(channel_id, ''), COALESCE(channel_access_token, ''),
+		       COALESCE(brand_name, ''), COALESCE(brand_logo, '')
 		FROM chat_channels
 		WHERE LOWER(platform) = $1 AND LOWER(brand_slug) = $2
 		ORDER BY is_active DESC, updated_at DESC
 		LIMIT 1
-	`, platform, brand).Scan(&channelID, &accessToken)
+	`, platform, brand).Scan(&channelID, &accessToken, &brandName, &brandLogo)
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("ไม่พบการตั้งค่า Channel สำหรับ %s (%s) ใน chat_channels", platform, brand)
 	}
@@ -394,66 +395,164 @@ func (s *ChatNotificationService) SendOutboundMessage(ctx context.Context, input
 			if len([]rune(altText)) > 380 {
 				altText = string([]rune(altText)[:380]) + "..."
 			}
+
+			primaryColor := "#2563EB"
+			badgeBg := "#EFF6FF"
+			badgeText := "#1D4ED8"
+			headerBg := "#F8FAFC"
+			displayBrand := strings.TrimSpace(brandName)
+			switch brand {
+			case "terrahome", "terra":
+				primaryColor = "#A0522D"
+				badgeBg = "#FDF2EC"
+				badgeText = "#8C3D19"
+				headerBg = "#FAF3EE"
+				if displayBrand == "" {
+					displayBrand = "Terra Home Studio"
+				}
+			case "zenslab":
+				primaryColor = "#18181B"
+				badgeBg = "#F4F4F5"
+				badgeText = "#18181B"
+				headerBg = "#F4F4F5"
+				if displayBrand == "" {
+					displayBrand = "Zenslab by Woodden"
+				}
+			case "emberandash", "ember", "ember_ash":
+				primaryColor = "#B45309"
+				badgeBg = "#FEF3C7"
+				badgeText = "#92400E"
+				headerBg = "#FFFBEB"
+				if displayBrand == "" {
+					displayBrand = "Ember and Ash"
+				}
+			case "wallcraft":
+				primaryColor = "#0F172A"
+				badgeBg = "#F1F5F9"
+				badgeText = "#0F172A"
+				headerBg = "#F8FAFC"
+				if displayBrand == "" {
+					displayBrand = "Wallcraft Thailand"
+				}
+			default:
+				if displayBrand == "" {
+					displayBrand = "Document"
+				}
+			}
+
+			extBadge := "FILE"
+			lowerName := strings.ToLower(fileLabel)
+			if strings.HasSuffix(lowerName, ".pdf") {
+				extBadge = "PDF"
+			} else if strings.HasSuffix(lowerName, ".xlsx") || strings.HasSuffix(lowerName, ".xls") {
+				extBadge = "XLSX"
+			} else if strings.HasSuffix(lowerName, ".docx") || strings.HasSuffix(lowerName, ".doc") {
+				extBadge = "DOC"
+			}
+
+			headerContents := []map[string]interface{}{}
+			cleanLogo := strings.TrimSpace(brandLogo)
+			if strings.HasPrefix(cleanLogo, "https://") {
+				headerContents = append(headerContents, map[string]interface{}{
+					"type": "box",
+					"layout": "vertical",
+					"width": "22px",
+					"height": "22px",
+					"cornerRadius": "99px",
+					"flex": 0,
+					"contents": []map[string]interface{}{
+						{
+							"type":       "image",
+							"url":        cleanLogo,
+							"size":       "full",
+							"aspectMode": "cover",
+							"aspectRatio": "1:1",
+						},
+					},
+				})
+			}
+			headerContents = append(headerContents,
+				map[string]interface{}{
+					"type":   "text",
+					"text":   displayBrand,
+					"size":   "xs",
+					"weight": "bold",
+					"color":  badgeText,
+					"flex":   1,
+					"maxLines": 1,
+				},
+				map[string]interface{}{
+					"type":            "box",
+					"layout":          "vertical",
+					"backgroundColor": badgeBg,
+					"cornerRadius":    "6px",
+					"paddingStart":    "6px",
+					"paddingEnd":      "6px",
+					"paddingTop":      "2px",
+					"paddingBottom":   "2px",
+					"flex":            0,
+					"contents": []map[string]interface{}{
+						{
+							"type":   "text",
+							"text":   extBadge,
+							"size":   "xxs",
+							"weight": "bold",
+							"color":  badgeText,
+						},
+					},
+				},
+			)
+
 			lineMessages = append(lineMessages, map[string]interface{}{
 				"type":    "flex",
 				"altText": altText,
 				"contents": map[string]interface{}{
 					"type": "bubble",
 					"size": "kilo",
+					"header": map[string]interface{}{
+						"type":            "box",
+						"layout":          "horizontal",
+						"alignItems":      "center",
+						"spacing":         "sm",
+						"paddingAll":      "12px",
+						"backgroundColor": headerBg,
+						"contents":        headerContents,
+					},
 					"body": map[string]interface{}{
 						"type":            "box",
 						"layout":          "vertical",
-						"spacing":         "sm",
-						"paddingAll":      "16px",
+						"spacing":         "xs",
+						"paddingAll":      "14px",
 						"backgroundColor": "#FFFFFF",
 						"contents": []map[string]interface{}{
 							{
-								"type":            "box",
-								"layout":          "horizontal",
-								"alignItems":      "center",
-								"spacing":         "sm",
-								"contents": []map[string]interface{}{
-									{
-										"type":            "box",
-										"layout":          "vertical",
-										"backgroundColor": "#EFF6FF",
-										"cornerRadius":    "8px",
-										"paddingAll":      "8px",
-										"flex":            0,
-										"contents": []map[string]interface{}{
-											{
-												"type":   "text",
-												"text":   "FILE",
-												"size":   "xxs",
-												"weight": "bold",
-												"color":  "#1D4ED8",
-											},
-										},
-									},
-									{
-										"type":   "text",
-										"text":   fileLabel,
-										"weight": "bold",
-										"size":   "sm",
-										"color":  "#111827",
-										"wrap":   true,
-										"maxLines": 2,
-										"flex":   1,
-									},
-								},
+								"type":     "text",
+								"text":     fileLabel,
+								"weight":   "bold",
+								"size":     "sm",
+								"color":    "#111827",
+								"wrap":     true,
+								"maxLines": 2,
+							},
+							{
+								"type":  "text",
+								"text":  "เอกสารแนบ · แตะปุ่มด้านล่างเพื่อเปิดดู",
+								"size":  "xxs",
+								"color": "#6B7280",
 							},
 						},
 					},
 					"footer": map[string]interface{}{
-						"type":       "box",
-						"layout":     "vertical",
-						"paddingAll": "12px",
-						"paddingTop": "0px",
+						"type":            "box",
+						"layout":          "vertical",
+						"paddingAll":      "12px",
+						"paddingTop":      "0px",
+						"backgroundColor": "#FFFFFF",
 						"contents": []map[string]interface{}{
 							{
 								"type":   "button",
 								"style":  "primary",
-								"color":  "#2563EB",
+								"color":  primaryColor,
 								"height": "sm",
 								"action": map[string]interface{}{
 									"type":  "uri",
