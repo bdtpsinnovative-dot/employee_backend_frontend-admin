@@ -4,9 +4,14 @@ import type { ChatRoutingGroup, ChatCareGroup, ChatAccessUser, ChatChannel, User
 export const BRAND_OPTIONS = [
   { slug: 'all', label: '🌐 ทุกแบรนด์ (กลุ่มรวม / ค่าเริ่มต้น)' },
   { slug: 'wallcraft', label: 'Wallcraft Thailand' },
-  { slug: 'terra', label: 'Terra Home Studio' },
-  { slug: 'zenslab', label: 'ZenSlab Official' },
-  { slug: 'ember_and_ash', label: 'Ember & Ash Living' },
+  { slug: 'terrahome', label: 'Terra Home Studio' },
+  { slug: 'zenslab', label: 'Zenslab by Woodden' },
+  { slug: 'emberandash', label: 'Ember and Ash' },
+  { slug: 'wooddendoor', label: 'Interior Door by Woodden' },
+  { slug: 'sesia', label: 'Sesia' },
+  { slug: 'wooddenfur', label: 'WoodDen เฟอร์นิเจอร์ไม้สัก' },
+  { slug: 'wooddenfloor', label: 'WoodDen พื้นไม้สัก, พื้นไม้เอนจิเนียร์' },
+  { slug: 'craftisan', label: 'Craftisan' },
 ];
 
 export interface ChatBrandOption {
@@ -17,14 +22,19 @@ export interface ChatBrandOption {
   logo: string | null;
 }
 
-const DEFAULT_BRAND_STYLES: Record<string, { label: string; shortLabel: string; bg: string }> = {
+export const DEFAULT_BRAND_STYLES: Record<string, { label: string; shortLabel: string; bg: string; logo?: string }> = {
   terrahome: { label: 'Terra Home Studio', shortLabel: 'TERRA', bg: '#B45309' },
   zenslab: { label: 'Zenslab by Woodden', shortLabel: 'ZENSLAB', bg: '#065F46' },
-  emberandash: { label: 'Ember and Ash', shortLabel: 'EMBER', bg: '#9A3412' },
+  emberandash: { label: 'Ember and Ash', shortLabel: 'EMBER & ASH', bg: '#9A3412' },
   wallcraft: { label: 'Wallcraft Thailand', shortLabel: 'WALLCRAFT', bg: '#1E3A8A' },
+  wooddendoor: { label: 'Interior Door by Woodden', shortLabel: 'WOODDEN DOOR', bg: '#5C3A21', logo: 'https://pub-2a877f7cc07b481ca09dec82cb240465.r2.dev/brands/wooddendoor.jpg' },
+  sesia: { label: 'Sesia', shortLabel: 'SESIA', bg: '#334155' },
+  wooddenfur: { label: 'WoodDen เฟอร์นิเจอร์ไม้สัก', shortLabel: 'WOODDEN FUR', bg: '#854D0E', logo: 'https://pub-2a877f7cc07b481ca09dec82cb240465.r2.dev/brands/wooddenfur.jpg' },
+  wooddenfloor: { label: 'WoodDen พื้นไม้สัก, พื้นไม้เอนจิเนียร์', shortLabel: 'WOODDEN FLOOR', bg: '#4B5563', logo: 'https://pub-2a877f7cc07b481ca09dec82cb240465.r2.dev/brands/wooddenfloor.jpg' },
+  craftisan: { label: 'Craftisan', shortLabel: 'CRAFTISAN', bg: '#3F6212', logo: 'https://pub-2a877f7cc07b481ca09dec82cb240465.r2.dev/brands/craftisan.jpg' },
 };
 
-// Build distinct normalized brand options dynamically from chat_channels (plus defaults when empty)
+// Build distinct normalized brand options dynamically from chat_channels and merge configured defaults
 export function getChannelBrandOptions(channels: ChatChannel[]): ChatBrandOption[] {
   const map = new Map<string, ChatBrandOption>();
 
@@ -37,17 +47,31 @@ export function getChannelBrandOptions(channels: ChatChannel[]): ChatBrandOption
       label: ch.brand_name || preset?.label || slug.toUpperCase(),
       shortLabel: preset?.shortLabel || ch.brand_name?.slice(0, 10) || slug.toUpperCase(),
       bg: preset?.bg || '#374151',
-      logo: ch.brand_logo || null,
+      logo: ch.brand_logo || preset?.logo || null,
     });
   });
 
-  if (map.size === 0) {
-    Object.entries(DEFAULT_BRAND_STYLES).forEach(([slug, style]) => {
-      map.set(slug, { slug, label: style.label, shortLabel: style.shortLabel, bg: style.bg, logo: null });
-    });
-  }
+  Object.entries(DEFAULT_BRAND_STYLES).forEach(([slug, style]) => {
+    if (!map.has(slug)) {
+      map.set(slug, { slug, label: style.label, shortLabel: style.shortLabel, bg: style.bg, logo: style.logo || null });
+    }
+  });
 
   return Array.from(map.values());
+}
+
+export function getBrandDisplay(brandSlug?: string, channelsList?: ChatChannel[]) {
+  const slug = normalizeBrandSlug(brandSlug || 'terrahome') || 'terrahome';
+  const matchedChannel = channelsList?.find((c) => normalizeBrandSlug(c.brand_slug) === slug);
+  const preset = DEFAULT_BRAND_STYLES[slug];
+
+  return {
+    label: matchedChannel?.brand_name || preset?.label || brandSlug?.toUpperCase() || 'ทั่วไป',
+    shortLabel: preset?.shortLabel || matchedChannel?.brand_name?.slice(0, 12) || brandSlug?.toUpperCase() || 'ทั่วไป',
+    bg: preset?.bg || '#374151',
+    color: '#FFFFFF',
+    logo: matchedChannel?.brand_logo || preset?.logo || null,
+  };
 }
 
 // Check whether an agent or care group is permitted to handle a conversation's brand
@@ -64,6 +88,9 @@ export function normalizeBrandSlug(brand?: string | null): string {
   const cleaned = (brand || '').toLowerCase().trim().replace(/[^a-z0-9]/g, '');
   if (cleaned === 'terra' || cleaned === 'terrahome') return 'terrahome';
   if (cleaned === 'ember' || cleaned === 'emberandash' || cleaned === 'emberandashliving') return 'emberandash';
+  if (cleaned === 'wooddendoor' || cleaned === 'interiordoor' || cleaned === 'interiordoorbywoodden') return 'wooddendoor';
+  if (cleaned === 'wooddenfur' || cleaned === 'wooddenfurniture') return 'wooddenfur';
+  if (cleaned === 'wooddenfloor' || cleaned === 'wooddenflooring') return 'wooddenfloor';
   return cleaned;
 }
 

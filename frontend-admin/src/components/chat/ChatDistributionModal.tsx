@@ -28,6 +28,8 @@ import {
   isConversationAssigned,
   isBrandAllowed,
   normalizeBrandSlug,
+  getChannelBrandOptions,
+  getBrandDisplay,
   detectAutoCareGroups,
   getSortedChatStaff,
   sortSalesFirst,
@@ -132,29 +134,6 @@ function RecipientAvatar({ agents, name, size = 32 }: { agents: User[]; name: st
       )}
     </div>
   );
-}
-
-// Multi-Brand Presets & Styling (แนวเดียวกับ ChatInbox 100%)
-const BRAND_PRESETS: Record<string, { label: string; shortLabel: string; bg: string; color: string }> = {
-  terrahome: { label: 'Terra Home Studio', shortLabel: 'TERRA', bg: '#B45309', color: '#FFFFFF' },
-  zenslab: { label: 'Zenslab by Woodden', shortLabel: 'ZENSLAB', bg: '#065F46', color: '#FFFFFF' },
-  emberandash: { label: 'Ember and Ash', shortLabel: 'EMBER', bg: '#9A3412', color: '#FFFFFF' },
-  wallcraft: { label: 'Wallcraft Thailand', shortLabel: 'WALLCRAFT', bg: '#1E3A8A', color: '#FFFFFF' },
-};
-
-function getBrandDisplay(brandSlug?: string, channelsList?: ChatChannel[]) {
-  const raw = (brandSlug || 'terrahome').toLowerCase().trim();
-  const slug = raw.replace(/[^a-z0-9]/g, '');
-  const matchedChannel = channelsList?.find((c) => c.brand_slug.toLowerCase().replace(/[^a-z0-9]/g, '') === slug);
-  const preset = BRAND_PRESETS[slug] || Object.entries(BRAND_PRESETS).find(([k]) => slug.includes(k) || k.includes(slug))?.[1];
-
-  return {
-    label: matchedChannel?.brand_name || preset?.label || brandSlug?.toUpperCase() || 'ทั่วไป',
-    shortLabel: preset?.shortLabel || matchedChannel?.brand_name?.slice(0, 10) || brandSlug?.toUpperCase() || 'ทั่วไป',
-    bg: preset?.bg || '#374151',
-    color: preset?.color || '#FFFFFF',
-    logo: matchedChannel?.brand_logo || null,
-  };
 }
 
 export default function ChatDistributionModal({
@@ -916,12 +895,20 @@ export default function ChatDistributionModal({
 
   if (!isOpen) return null;
 
+  const channelBrandOpts = getChannelBrandOptions(channels);
+  const seenSlugs = new Set<string>();
+  const dynamicBrandTabs = channelBrandOpts.map((b) => {
+    seenSlugs.add(b.slug);
+    return { slug: b.slug, label: b.shortLabel, count: brandCounts[b.slug] || 0 };
+  });
+  Object.entries(brandCounts).forEach(([slug, count]) => {
+    if (slug !== 'all' && !seenSlugs.has(slug) && count > 0) {
+      dynamicBrandTabs.push({ slug, label: slug.toUpperCase(), count });
+    }
+  });
   const brandTabs = [
     { slug: 'all', label: 'ทั้งหมด', count: brandCounts.all || 0 },
-    { slug: 'wallcraft', label: 'Wallcraft', count: brandCounts['wallcraft'] || 0 },
-    { slug: 'terrahome', label: 'Terra', count: (brandCounts['terra'] || 0) + (brandCounts['terrahome'] || 0) },
-    { slug: 'zenslab', label: 'ZenSlab', count: brandCounts['zenslab'] || 0 },
-    { slug: 'emberandash', label: 'Ember', count: (brandCounts['ember'] || 0) + (brandCounts['emberandash'] || 0) },
+    ...dynamicBrandTabs,
   ];
 
   const renderCustomerPreviewRow = (

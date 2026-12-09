@@ -21,6 +21,7 @@ import {
   fetchChatSystemConfig,
   saveChatSystemConfig,
   getChannelBrandOptions,
+  getBrandDisplay,
   getConversationAgentIds,
   detectAutoCareGroups,
   buildAutoGroupDefaultName,
@@ -39,29 +40,6 @@ import { avatarUrl } from '../tasks/taskUtils';
 import { LineIcon, FacebookIcon, InstagramIcon } from '../../pages/ChatSettings';
 import BrandLockSelector from './BrandLockSelector';
 import { useQueryParams, useDebouncedUrlSearch } from '../../utils/urlParams';
-
-const BRAND_PRESETS: Record<string, { label: string; shortLabel: string; bg: string }> = {
-  terrahome: { label: 'Terra Home Studio', shortLabel: 'TERRA', bg: '#B45309' },
-  zenslab: { label: 'Zenslab by Woodden', shortLabel: 'ZENSLAB', bg: '#065F46' },
-  emberandash: { label: 'Ember and Ash', shortLabel: 'EMBER', bg: '#9A3412' },
-  wallcraft: { label: 'Wallcraft Thailand', shortLabel: 'WALLCRAFT', bg: '#1E3A8A' },
-};
-
-function getBrandDisplay(brandSlug?: string, channelsList?: ChatChannel[]) {
-  const raw = (brandSlug || 'terrahome').toLowerCase().trim();
-  const slug = raw.replace(/[^a-z0-9]/g, '');
-  const matchedChannel = channelsList?.find((c) => c.brand_slug.toLowerCase().replace(/[^a-z0-9]/g, '') === slug);
-  const preset =
-    BRAND_PRESETS[slug] ||
-    Object.entries(BRAND_PRESETS).find(([k]) => slug.includes(k) || k.includes(slug))?.[1];
-
-  return {
-    label: matchedChannel?.brand_name || preset?.label || brandSlug?.toUpperCase() || 'ทั่วไป',
-    shortLabel: preset?.shortLabel || matchedChannel?.brand_name?.slice(0, 10) || brandSlug?.toUpperCase() || 'ทั่วไป',
-    bg: preset?.bg || '#374151',
-    logo: matchedChannel?.brand_logo || null,
-  };
-}
 
 function StaffAvatarImg({ url, name, size = 28 }: { url?: string | null; name: string; size?: number }) {
   const [error, setError] = useState(false);

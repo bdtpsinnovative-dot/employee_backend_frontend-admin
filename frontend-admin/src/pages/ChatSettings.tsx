@@ -36,6 +36,7 @@ import ChatSystemConfigTab from '../components/chat/ChatSystemConfigTab';
 import ChatAnalyticsTab from '../components/chat/ChatAnalyticsTab';
 import { supabase } from '../lib/supabase';
 import { fetchMe } from '../services/adminApi';
+import { DEFAULT_BRAND_STYLES, normalizeBrandSlug } from '../services/chatRoutingService';
 import type { ChatChannel } from '../types';
 
 // ==========================================
@@ -184,17 +185,18 @@ export default function ChatSettings() {
     void fetchChannels();
   }, [fetchChannels]);
 
-  // Group channels by brand_slug
+  // Group channels by brand_slug (normalized) and include configured default brands
   const brandGroups: BrandGroup[] = React.useMemo(() => {
     const map = new Map<string, BrandGroup>();
 
     channels.forEach((ch) => {
-      const slug = ch.brand_slug.toLowerCase();
+      const slug = normalizeBrandSlug(ch.brand_slug);
+      if (!slug) return;
       if (!map.has(slug)) {
         map.set(slug, {
-          brand_slug: ch.brand_slug,
+          brand_slug: slug,
           brand_name: ch.brand_name,
-          brand_logo: ch.brand_logo || '',
+          brand_logo: ch.brand_logo || DEFAULT_BRAND_STYLES[slug]?.logo || '',
           channels: {},
         });
       }
@@ -203,6 +205,17 @@ export default function ChatSettings() {
         group.brand_logo = ch.brand_logo;
       }
       group.channels[ch.platform] = ch;
+    });
+
+    Object.entries(DEFAULT_BRAND_STYLES).forEach(([slug, style]) => {
+      if (!map.has(slug)) {
+        map.set(slug, {
+          brand_slug: slug,
+          brand_name: style.label,
+          brand_logo: style.logo || '',
+          channels: {},
+        });
+      }
     });
 
     return Array.from(map.values());
@@ -578,7 +591,9 @@ export default function ChatSettings() {
                         width: '46px',
                         height: '46px',
                         borderRadius: '12px',
-                        background: 'linear-gradient(135deg, #3B82F6 0%, #1D4ED8 100%)',
+                        background:
+                          DEFAULT_BRAND_STYLES[normalizeBrandSlug(group.brand_slug)]?.bg ||
+                          'linear-gradient(135deg, #3B82F6 0%, #1D4ED8 100%)',
                         color: '#fff',
                         display: 'flex',
                         alignItems: 'center',
@@ -592,7 +607,7 @@ export default function ChatSettings() {
                   )}
 
                   <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                       <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: 'var(--text-primary)' }}>
                         {group.brand_name}
                       </h3>
@@ -609,6 +624,21 @@ export default function ChatSettings() {
                       >
                         {group.brand_slug}
                       </span>
+                      {!hasLine && !hasFb && !hasIg && (
+                        <span
+                          style={{
+                            fontSize: '0.68rem',
+                            padding: '1px 7px',
+                            borderRadius: '999px',
+                            background: 'rgba(245, 158, 11, 0.14)',
+                            border: '1px solid rgba(245, 158, 11, 0.35)',
+                            color: '#D97706',
+                            fontWeight: 700,
+                          }}
+                        >
+                          ยังไม่เชื่อมต่อช่องทาง
+                        </span>
+                      )}
                     </div>
                     <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '2px', display: 'block' }}>
                       คลิกที่แบรนด์เพื่อเข้าหน้าตั้งค่าแบรนด์นี้ หรือคลิกไอคอนด้านขวาเพื่อแก้ช่องทาง
@@ -1065,8 +1095,8 @@ export default function ChatSettings() {
                       ลิงก์รูปโลโก้แบรนด์ (Logo URL):
                     </label>
                     <input
-                      type="url"
-                      placeholder="https://... ลิงก์รูปโลโก้"
+                      type="text"
+                      placeholder="https://... หรือ /brands/..."
                       value={formBrandLogo}
                       onChange={(e) => setFormBrandLogo(e.target.value)}
                       style={{
