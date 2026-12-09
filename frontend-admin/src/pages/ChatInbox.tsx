@@ -57,6 +57,8 @@ import {
   pickDeficitAgent,
   pickDeficitCareGroup,
   getEligibleActiveAgents,
+  getChannelBrandOptions,
+  getBrandDisplay,
   normalizeBrandSlug,
   isBrandAllowed,
   getUserAdminBrands,
@@ -81,28 +83,6 @@ const CUSTOMER_TYPE_COLORS: Record<string, string> = {
   Turnkey: '#7C3AED',
   Constructor: '#EA580C',
 };
-
-// 🎨 Multi-Brand Presets & Styling
-const BRAND_PRESETS: Record<string, { label: string; shortLabel: string; bg: string; color: string }> = {
-  terrahome: { label: 'Terra Home Studio', shortLabel: 'TERRA', bg: '#B45309', color: '#FFFFFF' },
-  zenslab: { label: 'Zenslab by Woodden', shortLabel: 'ZENSLAB', bg: '#065F46', color: '#FFFFFF' },
-  emberandash: { label: 'Ember and Ash', shortLabel: 'EMBER & ASH', bg: '#9A3412', color: '#FFFFFF' },
-  wallcraft: { label: 'Wallcraft Thailand', shortLabel: 'WALLCRAFT', bg: '#1E3A8A', color: '#FFFFFF' },
-};
-
-function getBrandDisplay(brandSlug?: string, channelsList?: ChatChannel[]) {
-  const slug = (brandSlug || 'terrahome').toLowerCase().trim();
-  const matchedChannel = channelsList?.find(c => c.brand_slug.toLowerCase() === slug);
-  const preset = BRAND_PRESETS[slug];
-
-  return {
-    label: matchedChannel?.brand_name || preset?.label || slug.toUpperCase(),
-    shortLabel: preset?.shortLabel || matchedChannel?.brand_name?.slice(0, 10) || slug.toUpperCase(),
-    bg: preset?.bg || '#374151',
-    color: preset?.color || '#FFFFFF',
-    logo: matchedChannel?.brand_logo || null,
-  };
-}
 
 // Helper: Extract all assigned agents for a conversation (supports multiple caretakers)
 function getConversationAgents(conv?: ChatConversation | null, allUsers: User[] = []): User[] {
@@ -1401,15 +1381,17 @@ export default function ChatInbox() {
     !c.metadata?.assigned_group_id &&
     !(Array.isArray(c.metadata?.assigned_agent_ids) && c.metadata.assigned_agent_ids.length > 0);
 
-  const effectiveVisibilityPolicy =
-    !currentUser || currentUser.role === 'admin'
-      ? 'all'
-      : systemConfig.visibility_policy || 'all';
-
   const effectiveBrandFilter =
     myAllowedBrands && myAllowedBrands.length > 0 && brandFilter !== 'all' && !isBrandAllowed(myAllowedBrands, brandFilter)
       ? 'all'
       : brandFilter;
+
+  const effectiveVisibilityPolicy =
+    !currentUser || currentUser.role === 'admin' || (effectiveBrandFilter !== 'all' && isAdminForBrand(effectiveBrandFilter))
+      ? 'all'
+      : effectiveBrandFilter !== 'all'
+      ? getBrandChatConfig(systemConfig, effectiveBrandFilter).visibility_policy || 'all'
+      : systemConfig.visibility_policy || 'all';
 
   const canSeeConversation = (c: (typeof conversations)[number]) => {
     if (isAdminForBrand(c.brand)) return true;
@@ -1444,7 +1426,7 @@ export default function ChatInbox() {
         : c.status === statusFilter;
     const matchesBrand =
       effectiveBrandFilter === 'all' ||
-      (c.brand || 'terrahome').toLowerCase() === effectiveBrandFilter.toLowerCase();
+      normalizeBrandSlug(c.brand || 'terrahome') === normalizeBrandSlug(effectiveBrandFilter);
 
     const isMine = isConversationMine(c);
 
@@ -2007,30 +1989,29 @@ export default function ChatInbox() {
                 All
               </button>
 
-              {Array.from(new Map(channels.map((ch) => [ch.brand_slug.toLowerCase(), ch])).values())
-                .filter((ch) => !myAllowedBrands || myAllowedBrands.length === 0 || isBrandAllowed(myAllowedBrands, ch.brand_slug))
-                .map((ch) => {
-                const isActive = effectiveBrandFilter.toLowerCase() === ch.brand_slug.toLowerCase();
-                const bInfo = getBrandDisplay(ch.brand_slug, channels);
+              {getChannelBrandOptions(channels)
+                .filter((b) => !myAllowedBrands || myAllowedBrands.length === 0 || isBrandAllowed(myAllowedBrands, b.slug))
+                .map((b) => {
+                const isActive = normalizeBrandSlug(effectiveBrandFilter) === b.slug;
                 return (
                   <button
-                    key={ch.id}
+                    key={b.slug}
                     type="button"
                     onClick={(e) => {
                       if (brandHasDragged.current) {
                         e.preventDefault();
                         return;
                       }
-                      setBrandFilter(isActive ? 'all' : ch.brand_slug);
+                      setBrandFilter(isActive ? 'all' : b.slug);
                     }}
                     style={{
                       padding: '2px 8px',
                       fontSize: '0.66rem',
                       fontWeight: 700,
                       borderRadius: '12px',
-                      border: isActive ? `1.5px solid ${bInfo.bg}` : '1px solid var(--border)',
-                      background: isActive ? `${bInfo.bg}15` : 'var(--surface)',
-                      color: bInfo.bg,
+                      border: isActive ? `1.5px solid ${b.bg}` : '1px solid var(--border)',
+                      background: isActive ? `${b.bg}15` : 'var(--surface)',
+                      color: b.bg,
                       cursor: isBrandDragging ? 'grabbing' : 'pointer',
                       flexShrink: 0,
                       display: 'inline-flex',
@@ -2038,16 +2019,16 @@ export default function ChatInbox() {
                       gap: '3px',
                       transition: 'all 0.15s ease',
                     }}
-                    title={ch.brand_name}
+                    title={b.label}
                   >
-                    {bInfo.logo && (
+                    {b.logo && (
                       <img
-                        src={bInfo.logo}
+                        src={b.logo}
                         alt=""
                         style={{ width: '11px', height: '11px', borderRadius: '50%', objectFit: 'cover' }}
                       />
                     )}
-                    <span>{bInfo.shortLabel}</span>
+                    <span>{b.shortLabel}</span>
                   </button>
                 );
               })}
