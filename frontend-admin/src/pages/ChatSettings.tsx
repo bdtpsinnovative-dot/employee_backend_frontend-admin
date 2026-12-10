@@ -899,8 +899,8 @@ export default function ChatSettings() {
                         readOnly
                         value={
                           formPlatform === 'line'
-                            ? `https://bddevelopment.app.n8n.cloud/webhook/line-inbound?brand=${formBrandSlug}`
-                            : `https://bddevelopment.app.n8n.cloud/webhook/meta-inbound?brand=${formBrandSlug}`
+                            ? `https://admin.wallcraftthailand.com/api/webhooks/line?brand=${formBrandSlug}`
+                            : 'https://admin.wallcraftthailand.com/api/webhooks/meta'
                         }
                         style={{
                           flex: 1,
@@ -919,8 +919,8 @@ export default function ChatSettings() {
                         onClick={() =>
                           handleCopy(
                             formPlatform === 'line'
-                              ? `https://bddevelopment.app.n8n.cloud/webhook/line-inbound?brand=${formBrandSlug}`
-                              : `https://bddevelopment.app.n8n.cloud/webhook/meta-inbound?brand=${formBrandSlug}`,
+                              ? `https://admin.wallcraftthailand.com/api/webhooks/line?brand=${formBrandSlug}`
+                              : 'https://admin.wallcraftthailand.com/api/webhooks/meta',
                             'modal-webhook'
                           )
                         }

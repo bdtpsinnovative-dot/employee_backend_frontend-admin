@@ -310,16 +310,7 @@ export default function ChatInbox() {
   const [channelSaving, setChannelSaving] = useState(false);
   const [channelError, setChannelError] = useState('');
 
-  // Webhook & sound settings
-  const [outboundWebhookUrl, setOutboundWebhookUrl] = useState(() => {
-    return (
-      localStorage.getItem('n8n_outbound_webhook_url') ||
-      import.meta.env.VITE_N8N_OUTBOUND_WEBHOOK_URL ||
-      'https://bddevelopment.app.n8n.cloud/webhook/send-chat'
-    );
-  });
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
-  const [tempWebhookUrl, setTempWebhookUrl] = useState('');
+  // Sound settings
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
     try {
       return localStorage.getItem('chat_inbox_sound_enabled') !== 'false';
@@ -555,7 +546,7 @@ export default function ChatInbox() {
   }, [conversations, searchParams, fetchMessages, setStatusFilter]);
 
   const handleCopyWebhook = (brandSlug: string) => {
-    const url = `https://bddevelopment.app.n8n.cloud/webhook/line-inbound?brand=${brandSlug}`;
+    const url = `https://admin.wallcraftthailand.com/api/webhooks/line?brand=${brandSlug}`;
     navigator.clipboard.writeText(url);
     setCopiedSlug(brandSlug);
     setTimeout(() => setCopiedSlug(null), 2500);
@@ -878,38 +869,10 @@ export default function ChatInbox() {
       }
 
       // 2) Dispatch outbound message directly via our Backend API (/api/chat/send -> LINE / Facebook Graph API)
-      const customWebhook =
-        outboundWebhookUrl?.trim() || localStorage.getItem('n8n_outbound_webhook_url')?.trim();
-      const useCustomWebhook =
-        Boolean(customWebhook) && !customWebhook!.includes('bddevelopment.app.n8n.cloud');
-
-      if (useCustomWebhook && customWebhook) {
-        const res = await fetch(customWebhook, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            conversation_id: selectedConv.id,
-            platform: selectedConv.platform,
-            platform_user_id: selectedConv.platform_user_id,
-            brand: selectedConv.brand || 'terrahome',
-            content,
-            message_id: savedMsg.id,
-            sender_id: senderId,
-            sender_name: senderName,
-            sender_avatar: senderAvatar,
-            metadata: selectedConv.metadata,
-          }),
-        });
-        if (!res.ok) {
-          const errText = await res.text().catch(() => '');
-          throw new Error(`Webhook error (HTTP ${res.status}): ${errText || 'ไม่สามารถส่งออกได้'}`);
-        }
-      } else {
-        await dispatchOutboundAndTrack(savedMsg as ChatMessage, selectedConv, {
-          content,
-          messageType: 'text',
-        });
-      }
+      await dispatchOutboundAndTrack(savedMsg as ChatMessage, selectedConv, {
+        content,
+        messageType: 'text',
+      });
     } catch (err: any) {
       console.error('Failed to send message:', err);
       alert('เกิดข้อผิดพลาดในการส่งข้อความ: ' + (err.message || 'Unknown error'));
@@ -1618,13 +1581,6 @@ export default function ChatInbox() {
     } catch (err: any) {
       alert('ไม่สามารถเปลี่ยนสถานะได้: ' + err.message);
     }
-  };
-
-  // Save Settings Modal
-  const handleSaveSettings = () => {
-    setOutboundWebhookUrl(tempWebhookUrl.trim());
-    localStorage.setItem('n8n_outbound_webhook_url', tempWebhookUrl.trim());
-    setShowSettingsModal(false);
   };
 
   // Filter conversations
@@ -4662,103 +4618,6 @@ export default function ChatInbox() {
         )}
       </div>
 
-      {/* ================= MODAL: SETTINGS (n8n Webhook URL) ================= */}
-      {showSettingsModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 9999,
-          }}
-        >
-          <div
-            style={{
-              width: '90%',
-              maxWidth: '520px',
-              background: 'var(--surface)',
-              borderRadius: '12px',
-              padding: '20px',
-              border: '1px solid var(--border)',
-              boxShadow: '0 10px 25px rgba(0,0,0,0.2)',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-              <h3 style={{ margin: 0, fontSize: '1rem', color: 'var(--text-primary)' }}>
-                ตั้งค่า n8n Outbound Webhook URL
-              </h3>
-              <button
-                onClick={() => setShowSettingsModal(false)}
-                style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--text-secondary)' }}
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginTop: 0 }}>
-              ใส่ Webhook URL จาก n8n Cloud ของนาย เพื่อให้เวลากดส่งข้อความในหน้านี้ n8n จะยิงข้อความกลับไปที่ LINE / Facebook
-            </p>
-
-            <div style={{ marginBottom: '16px' }}>
-              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '6px', color: 'var(--text-primary)' }}>
-                n8n Webhook URL (Production / Test):
-              </label>
-              <input
-                type="text"
-                placeholder="https://bddevelopment.app.n8n.cloud/webhook/send-chat"
-                value={tempWebhookUrl}
-                onChange={(e) => setTempWebhookUrl(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '10px 12px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border)',
-                  background: 'var(--surface-muted)',
-                  color: 'var(--text-primary)',
-                  fontSize: '0.85rem',
-                  outline: 'none',
-                }}
-              />
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-              <button
-                onClick={() => setShowSettingsModal(false)}
-                style={{
-                  padding: '8px 14px',
-                  borderRadius: '6px',
-                  border: '1px solid var(--border)',
-                  background: 'transparent',
-                  color: 'var(--text-primary)',
-                  cursor: 'pointer',
-                  fontSize: '0.85rem',
-                }}
-              >
-                ยกเลิก
-              </button>
-              <button
-                onClick={handleSaveSettings}
-                style={{
-                  padding: '8px 16px',
-                  borderRadius: '6px',
-                  border: 'none',
-                  background: 'var(--blue)',
-                  color: '#fff',
-                  cursor: 'pointer',
-                  fontWeight: 600,
-                  fontSize: '0.85rem',
-                }}
-              >
-                บันทึกการตั้งค่า
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* ================= MODAL: CHANNELS MANAGEMENT (Multi-Brand LINE OA) ================= */}
       {showChannelsModal && (
         <div
@@ -4818,7 +4677,7 @@ export default function ChatInbox() {
                     จัดการเชื่อมต่อ LINE Official Account
                   </h3>
                   <p style={{ margin: '2px 0 0', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                    เพิ่มกี่สิบ LINE ก็ได้ ไม่ต้องเข้าไปแก้ใน n8n อีกต่อไป
+                    เพิ่มกี่สิบ LINE ก็ได้ เชื่อมตรงเข้าระบบทันที
                   </p>
                 </div>
               </div>
@@ -4845,7 +4704,7 @@ export default function ChatInbox() {
                 </h4>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   {channels.map((ch) => {
-                    const webhookUrl = `https://bddevelopment.app.n8n.cloud/webhook/line-inbound?brand=${ch.brand_slug}`;
+                    const webhookUrl = `https://admin.wallcraftthailand.com/api/webhooks/line?brand=${ch.brand_slug}`;
                     const isCopied = copiedSlug === ch.brand_slug;
                     return (
                       <div
