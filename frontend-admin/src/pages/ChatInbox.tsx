@@ -32,6 +32,9 @@ import {
   BarChart3,
   Star,
   Trophy,
+  Pin,
+  Mail,
+  StickyNote,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import api from '../api';
@@ -173,6 +176,9 @@ export default function ChatInbox() {
     is24hWindow?: boolean;
     retryMsg?: ChatMessage;
   } | null>(null);
+  const [showNoteEditor, setShowNoteEditor] = useState(false);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [pendingAttachments, setPendingAttachments] = useState<
     Array<{ id: string; file: File; previewUrl: string | null; isImage: boolean }>
@@ -227,7 +233,7 @@ export default function ChatInbox() {
     (val: string) => patchParams({ brand: !val || val === 'all' ? null : val }),
     [patchParams]
   );
-  const statusFilter = getEnumParam('status', ['all', 'active', 'unread', 'resolved'] as const, 'active');
+  const statusFilter = getEnumParam('status', ['all', 'active', 'unread', 'unreplied', 'resolved'] as const, 'active');
   const setStatusFilter = useCallback(
     (val: 'all' | 'active' | 'unread' | 'resolved') => patchParams({ status: val === 'active' ? null : val }),
     [patchParams]
@@ -829,6 +835,10 @@ export default function ChatInbox() {
         last_message: content,
         last_message_at: new Date().toISOString(),
         status: 'active',
+        metadata: {
+          ...(selectedConv.metadata || {}),
+          last_sender_type: 'agent',
+        },
       };
       const convBrandCfg = getBrandChatConfig(systemConfig, selectedConv.brand);
       if (convBrandCfg.auto_assign_first_responder && !selectedConv.assigned_to && currentUser) {
@@ -1678,40 +1688,126 @@ export default function ChatInbox() {
     return true;
   };
 
+  const updateConvMetadata = async (conv: ChatConversation, metaPatch: Record<string, any>, extraFields: Record<string, any> = {}) => {
+    const nextMeta = { ...(conv.metadata || {}), ...metaPatch };
+    const payload = { ...extraFields, metadata: nextMeta };
+    const { error } = await supabase
+      .from('chat_conversations')
+      .update(payload)
+      .eq('id', conv.id);
+    if (error) throw error;
+    setSelectedConv((prev) => (prev && prev.id === conv.id ? { ...prev, ...payload } : prev));
+    setConversations((prev) => prev.map((c) => (c.id === conv.id ? { ...c, ...payload } : c)));
+  };
+
+  const handleTogglePin = async () => {
+    if (!selectedConv) return;
+    const nextPinned = !Boolean(selectedConv.metadata?.is_pinned);
+    try {
+      await updateConvMetadata(selectedConv, {
+        is_pinned: nextPinned,
+        pinned_at: nextPinned ? new Date().toISOString() : null,
+      });
+    } catch (err: any) {
+      alert('ปักหมุดไม่สำเร็จ: ' + (err?.message || 'Unknown error'));
+    }
+  };
+
+  const handleMarkAsUnread = async () => {
+    if (!selectedConv) return;
+    const nextUnread = Math.max(1, selectedConv.unread_count || 0);
+    try {
+      const { error } = await supabase
+        .from('chat_conversations')
+        .update({ unread_count: nextUnread })
+        .eq('id', selectedConv.id);
+      if (error) throw error;
+      setSelectedConv((prev) => (prev ? { ...prev, unread_count: nextUnread } : null));
+      setConversations((prev) =>
+        prev.map((c) => (c.id === selectedConv.id ? { ...c, unread_count: nextUnread } : c))
+      );
+    } catch (err: any) {
+      alert('ทำเครื่องหมายยังไม่อ่านไม่สำเร็จ: ' + (err?.message || 'Unknown error'));
+    }
+  };
+
+  const handleOpenNoteEditor = () => {
+    if (!selectedConv) return;
+    setNoteDraft(String(selectedConv.metadata?.internal_note || ''));
+    setShowNoteEditor((prev) => !prev);
+  };
+
+  const handleSaveInternalNote = async (clearNote = false) => {
+    if (!selectedConv) return;
+    setSavingNote(true);
+    const authorName = currentUser
+      ? (currentUser.nickname || currentUser.first_name || 'แอดมิน')
+      : 'แอดมิน';
+    const finalNote = clearNote ? '' : noteDraft.trim();
+    try {
+      await updateConvMetadata(selectedConv, {
+        internal_note: finalNote,
+        internal_note_by: finalNote ? authorName : null,
+        internal_note_at: finalNote ? new Date().toISOString() : null,
+      });
+      if (clearNote) setNoteDraft('');
+      setShowNoteEditor(false);
+    } catch (err: any) {
+      alert('บันทึกโน้ตไม่สำเร็จ: ' + (err?.message || 'Unknown error'));
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  const isConvUnreplied = (c: ChatConversation) =>
+    c.status !== 'resolved' &&
+    (c.metadata?.last_sender_type === 'customer' ||
+      (!c.metadata?.last_sender_type && (c.unread_count || 0) > 0));
+
   const visibleConversations = conversations.filter(canSeeConversation);
 
-  const filteredConversations = visibleConversations.filter((c) => {
-    const matchesSearch =
-      c.customer_name.toLowerCase().includes(search.toLowerCase()) ||
-      (c.last_message && c.last_message.toLowerCase().includes(search.toLowerCase()));
+  const filteredConversations = visibleConversations
+    .filter((c) => {
+      const matchesSearch =
+        c.customer_name.toLowerCase().includes(search.toLowerCase()) ||
+        (c.last_message && c.last_message.toLowerCase().includes(search.toLowerCase()));
 
-    const matchesPlatform = platformFilter === 'all' || c.platform === platformFilter;
-    const matchesStatus =
-      statusFilter === 'all'
-        ? true
-        : statusFilter === 'unread'
-        ? (c.unread_count || 0) > 0
-        : c.status === statusFilter;
-    const matchesBrand =
-      effectiveBrandFilter === 'all' ||
-      normalizeBrandSlug(c.brand || 'terrahome') === normalizeBrandSlug(effectiveBrandFilter);
+      const matchesPlatform = platformFilter === 'all' || c.platform === platformFilter;
+      const matchesStatus =
+        statusFilter === 'all'
+          ? true
+          : statusFilter === 'unread'
+          ? (c.unread_count || 0) > 0
+          : statusFilter === 'unreplied'
+          ? isConvUnreplied(c)
+          : c.status === statusFilter;
+      const matchesBrand =
+        effectiveBrandFilter === 'all' ||
+        normalizeBrandSlug(c.brand || 'terrahome') === normalizeBrandSlug(effectiveBrandFilter);
 
-    const isMine = isConversationMine(c);
+      const isMine = isConversationMine(c);
 
-    const effectiveAssignFilter =
-      effectiveVisibilityPolicy === 'mine_only' ? 'mine' : assignFilter;
+      const effectiveAssignFilter =
+        effectiveVisibilityPolicy === 'mine_only' ? 'mine' : assignFilter;
 
-    const matchesAssign =
-      effectiveAssignFilter === 'all'
-        ? true
-        : effectiveAssignFilter === 'mine'
-        ? isMine
-        : isConversationUnassigned(c);
+      const matchesAssign =
+        effectiveAssignFilter === 'all'
+          ? true
+          : effectiveAssignFilter === 'mine'
+          ? isMine
+          : isConversationUnassigned(c);
 
-    return matchesSearch && matchesPlatform && matchesStatus && matchesBrand && matchesAssign;
-  });
+      return matchesSearch && matchesPlatform && matchesStatus && matchesBrand && matchesAssign;
+    })
+    .sort((a, b) => {
+      const pinA = Boolean(a.metadata?.is_pinned) ? 1 : 0;
+      const pinB = Boolean(b.metadata?.is_pinned) ? 1 : 0;
+      if (pinA !== pinB) return pinB - pinA;
+      return new Date(b.last_message_at || 0).getTime() - new Date(a.last_message_at || 0).getTime();
+    });
 
   const activeUnreadTotal = visibleConversations.reduce((acc, c) => acc + (c.unread_count || 0), 0);
+  const unrepliedChatsCount = visibleConversations.filter(isConvUnreplied).length;
   const myChatsCount = visibleConversations.filter((c) => isConversationMine(c)).length;
   const unassignedChatsCount = visibleConversations.filter((c) => isConversationUnassigned(c)).length;
 
@@ -2035,6 +2131,12 @@ export default function ChatInbox() {
                   label: 'ยังไม่อ่าน',
                   count: activeUnreadTotal,
                   dot: '#EF4444',
+                },
+                {
+                  key: 'unreplied',
+                  label: 'รอเราตอบ',
+                  count: unrepliedChatsCount,
+                  dot: '#F59E0B',
                 },
                 { key: 'active', label: 'เปิดอยู่' },
                 { key: 'resolved', label: 'ปิดเคสแล้ว' },
@@ -2427,6 +2529,16 @@ export default function ChatInbox() {
                       {/* Row 1: ชื่อลูกค้า + โลโก้และชื่อแบรนด์ล้วนๆ (ไม่มีกล่องครอบ ไม่ใช้ริบบิ้น เห็นครบ 100%) + เวลา */}
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1 }}>
+                          {conv.metadata?.is_pinned && (
+                            <span title="ปักหมุดแล้ว" style={{ color: '#D97706', flexShrink: 0, display: 'inline-flex' }}>
+                              <Pin size={12} fill="#F59E0B" />
+                            </span>
+                          )}
+                          {conv.metadata?.internal_note && (
+                            <span title={`โน้ต: ${conv.metadata.internal_note}`} style={{ color: '#CA8A04', flexShrink: 0, display: 'inline-flex' }}>
+                              <StickyNote size={12} />
+                            </span>
+                          )}
                           <span
                             style={{
                               fontWeight: conv.unread_count > 0 ? 700 : 600,
@@ -3374,7 +3486,73 @@ export default function ChatInbox() {
                       </div>
 
                       {/* Button: 🎲 สุ่มคนดูแล (Admin Only) */}
-                      {currentUser?.role === 'admin' && (
+                      <button
+                  type="button"
+                  onClick={() => void handleTogglePin()}
+                  title={selectedConv.metadata?.is_pinned ? 'เลิกปักหมุดแชทนี้' : 'ปักหมุดแชทนี้ไว้บนสุด'}
+                  style={{
+                    padding: '6px 9px',
+                    borderRadius: '8px',
+                    fontSize: '0.76rem',
+                    fontWeight: 600,
+                    border: selectedConv.metadata?.is_pinned ? '1px solid #F59E0B' : '1px solid var(--border)',
+                    background: selectedConv.metadata?.is_pinned ? '#FEF3C7' : 'var(--surface-muted)',
+                    color: selectedConv.metadata?.is_pinned ? '#B45309' : 'var(--text-primary)',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                  }}
+                >
+                  <Pin size={13} fill={selectedConv.metadata?.is_pinned ? '#F59E0B' : 'none'} />
+                  <span>{selectedConv.metadata?.is_pinned ? 'ปักหมุดแล้ว' : 'ปักหมุด'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleMarkAsUnread()}
+                  title="ทำเครื่องหมายว่ายังไม่ได้อ่าน เพื่อกลับมาตอบภายหลัง"
+                  style={{
+                    padding: '6px 9px',
+                    borderRadius: '8px',
+                    fontSize: '0.76rem',
+                    fontWeight: 600,
+                    border: (selectedConv.unread_count || 0) > 0 ? '1px solid #FCA5A5' : '1px solid var(--border)',
+                    background: (selectedConv.unread_count || 0) > 0 ? '#FEF2F2' : 'var(--surface-muted)',
+                    color: (selectedConv.unread_count || 0) > 0 ? '#DC2626' : 'var(--text-primary)',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                  }}
+                >
+                  <Mail size={13} />
+                  <span>ยังไม่อ่าน</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleOpenNoteEditor}
+                  title="จดโน้ตภายในทีม (ลูกค้าไม่เห็น)"
+                  style={{
+                    padding: '6px 9px',
+                    borderRadius: '8px',
+                    fontSize: '0.76rem',
+                    fontWeight: 600,
+                    border: selectedConv.metadata?.internal_note ? '1px solid #FACC15' : '1px solid var(--border)',
+                    background: selectedConv.metadata?.internal_note ? '#FEFCE8' : 'var(--surface-muted)',
+                    color: selectedConv.metadata?.internal_note ? '#A16207' : 'var(--text-primary)',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                  }}
+                >
+                  <StickyNote size={13} />
+                  <span>โน้ตทีม</span>
+                </button>
+
+                {currentUser?.role === 'admin' && (
                         <button
                           onClick={() => void handleRandomAssign()}
                           disabled={isAssigning}
@@ -3468,6 +3646,72 @@ export default function ChatInbox() {
                   </button>
                 )}
 
+                <button
+                  type="button"
+                  onClick={() => void handleTogglePin()}
+                  title={selectedConv.metadata?.is_pinned ? 'เลิกปักหมุดแชทนี้' : 'ปักหมุดแชทนี้ไว้บนสุด'}
+                  style={{
+                    padding: '6px 9px',
+                    borderRadius: '8px',
+                    fontSize: '0.76rem',
+                    fontWeight: 600,
+                    border: selectedConv.metadata?.is_pinned ? '1px solid #F59E0B' : '1px solid var(--border)',
+                    background: selectedConv.metadata?.is_pinned ? '#FEF3C7' : 'var(--surface-muted)',
+                    color: selectedConv.metadata?.is_pinned ? '#B45309' : 'var(--text-primary)',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                  }}
+                >
+                  <Pin size={13} fill={selectedConv.metadata?.is_pinned ? '#F59E0B' : 'none'} />
+                  <span>{selectedConv.metadata?.is_pinned ? 'ปักหมุดแล้ว' : 'ปักหมุด'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleMarkAsUnread()}
+                  title="ทำเครื่องหมายว่ายังไม่ได้อ่าน เพื่อกลับมาตอบภายหลัง"
+                  style={{
+                    padding: '6px 9px',
+                    borderRadius: '8px',
+                    fontSize: '0.76rem',
+                    fontWeight: 600,
+                    border: (selectedConv.unread_count || 0) > 0 ? '1px solid #FCA5A5' : '1px solid var(--border)',
+                    background: (selectedConv.unread_count || 0) > 0 ? '#FEF2F2' : 'var(--surface-muted)',
+                    color: (selectedConv.unread_count || 0) > 0 ? '#DC2626' : 'var(--text-primary)',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                  }}
+                >
+                  <Mail size={13} />
+                  <span>ยังไม่อ่าน</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleOpenNoteEditor}
+                  title="จดโน้ตภายในทีม (ลูกค้าไม่เห็น)"
+                  style={{
+                    padding: '6px 9px',
+                    borderRadius: '8px',
+                    fontSize: '0.76rem',
+                    fontWeight: 600,
+                    border: selectedConv.metadata?.internal_note ? '1px solid #FACC15' : '1px solid var(--border)',
+                    background: selectedConv.metadata?.internal_note ? '#FEFCE8' : 'var(--surface-muted)',
+                    color: selectedConv.metadata?.internal_note ? '#A16207' : 'var(--text-primary)',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                  }}
+                >
+                  <StickyNote size={13} />
+                  <span>โน้ตทีม</span>
+                </button>
+
                 {currentUser?.role === 'admin' && (
                   <button
                     type="button"
@@ -3522,6 +3766,123 @@ export default function ChatInbox() {
                 </button>
               </div>
             </div>
+
+            {/* Internal Team Note Banner / Editor (ลูกค้าไม่เห็น) */}
+            {(showNoteEditor || selectedConv.metadata?.internal_note) && (
+              <div
+                style={{
+                  padding: '8px 16px',
+                  background: '#FEFCE8',
+                  borderBottom: '1px solid #FDE047',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px',
+                }}
+              >
+                {showNoteEditor ? (
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <StickyNote size={14} style={{ color: '#A16207', flexShrink: 0 }} />
+                    <input
+                      type="text"
+                      value={noteDraft}
+                      onChange={(e) => setNoteDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleSaveInternalNote(false);
+                        if (e.key === 'Escape') setShowNoteEditor(false);
+                      }}
+                      placeholder="พิมพ์โน้ตภายในทีม (ลูกค้าไม่เห็น) เช่น รอส่งใบเสนอราคา..."
+                      style={{
+                        flex: 1,
+                        minWidth: '200px',
+                        padding: '6px 10px',
+                        borderRadius: '8px',
+                        border: '1px solid #FACC15',
+                        background: '#FFFFFF',
+                        fontSize: '0.8rem',
+                        color: '#713F12',
+                        outline: 'none',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={savingNote}
+                      onClick={() => void handleSaveInternalNote(false)}
+                      style={{
+                        padding: '6px 12px',
+                        borderRadius: '8px',
+                        border: 'none',
+                        background: '#CA8A04',
+                        color: '#FFFFFF',
+                        fontSize: '0.76rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {savingNote ? 'กำลังบันทึก...' : 'บันทึกโน้ต'}
+                    </button>
+                    {selectedConv.metadata?.internal_note && (
+                      <button
+                        type="button"
+                        disabled={savingNote}
+                        onClick={() => void handleSaveInternalNote(true)}
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: '8px',
+                          border: '1px solid #FCA5A5',
+                          background: '#FEF2F2',
+                          color: '#DC2626',
+                          fontSize: '0.76rem',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        ลบโน้ต
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowNoteEditor(false)}
+                      style={{
+                        padding: '6px 10px',
+                        borderRadius: '8px',
+                        border: '1px solid #E2E8F0',
+                        background: '#FFFFFF',
+                        color: '#64748B',
+                        fontSize: '0.76rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      ปิด
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    onClick={handleOpenNoteEditor}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      cursor: 'pointer',
+                      fontSize: '0.79rem',
+                      color: '#854D0E',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                      <StickyNote size={14} style={{ color: '#CA8A04', flexShrink: 0 }} />
+                      <span style={{ fontWeight: 700, flexShrink: 0 }}>โน้ตทีม:</span>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {selectedConv.metadata?.internal_note}
+                      </span>
+                    </div>
+                    <span style={{ fontSize: '0.7rem', color: '#A16207', flexShrink: 0 }}>
+                      {selectedConv.metadata?.internal_note_by ? `โดย ${selectedConv.metadata.internal_note_by} · ` : ''}คลิกเพื่อแก้ไข
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Message Thread Area */}
             <div
