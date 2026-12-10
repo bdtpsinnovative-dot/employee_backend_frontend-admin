@@ -5785,7 +5785,26 @@ export default function ChatInbox() {
               {sendErrorModal.message}
             </p>
 
-            {sendErrorModal.detail && (
+            {sendErrorModal.is24hWindow ? (
+              <div
+                style={{
+                  background: '#EFF6FF',
+                  border: '1px solid #BFDBFE',
+                  borderRadius: '12px',
+                  padding: '12px 14px',
+                  marginBottom: '18px',
+                  fontSize: '0.8rem',
+                  lineHeight: 1.55,
+                  color: '#1E3A8A',
+                  textAlign: 'left',
+                }}
+              >
+                <div style={{ fontWeight: 700, marginBottom: '4px' }}>💡 แนะนำวิธีส่งข้อความต่อ</div>
+                <div>
+                  กรุณาเข้าไปตอบกลับลูกค้าโดยตรงผ่าน <strong>Meta Business Suite</strong> (หลังบ้าน Facebook / IG) — เมื่อลูกค้าตอบกลับมา ระบบของเราจะสามารถส่งข้อความต่อจากหน้านี้ได้ตามปกติครับ
+                </div>
+              </div>
+            ) : sendErrorModal.detail ? (
               <div
                 style={{
                   background: '#F8FAFC',
@@ -5803,9 +5822,35 @@ export default function ChatInbox() {
               >
                 {sendErrorModal.detail}
               </div>
-            )}
+            ) : null}
 
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'center' }}>
+              {sendErrorModal.is24hWindow && (
+                <a
+                  href="https://business.facebook.com/latest/inbox/all"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setSendErrorModal(null)}
+                  style={{
+                    flex: 1,
+                    padding: '10px 14px',
+                    borderRadius: '12px',
+                    border: '1px solid #2563EB',
+                    background: '#EFF6FF',
+                    color: '#1D4ED8',
+                    fontSize: '0.84rem',
+                    fontWeight: 600,
+                    textDecoration: 'none',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <span>เปิด Meta Business</span>
+                  <ExternalLink size={14} />
+                </a>
+              )}
               {sendErrorModal.retryMsg && (
                 <button
                   type="button"
