@@ -287,16 +287,38 @@ func (s *ChatNotificationService) HandleIncomingMessage(ctx context.Context, inp
 
 type ChatSendOutboundInput struct {
 	ConversationID string `json:"conversation_id"`
+	MessageID      string `json:"message_id,omitempty"`
 	Content        string `json:"content"`
 	MessageType    string `json:"message_type"` // "text" | "image" | "file"
 	MediaURL       string `json:"media_url"`
 }
 
 type ChatSendOutboundOutput struct {
-	Success  bool   `json:"success"`
-	Platform string `json:"platform"`
-	Brand    string `json:"brand"`
-	Message  string `json:"message"`
+	Success           bool   `json:"success"`
+	Platform          string `json:"platform"`
+	Brand             string `json:"brand"`
+	Message           string `json:"message"`
+	ExternalMessageID string `json:"external_message_id,omitempty"`
+}
+
+func (s *ChatNotificationService) updateOutboundMessageDelivery(ctx context.Context, messageID string, status string, extraMeta map[string]interface{}) {
+	msgUUID, err := uuid.Parse(strings.TrimSpace(messageID))
+	if err != nil {
+		return
+	}
+	metaBytes, err := json.Marshal(extraMeta)
+	if err != nil {
+		metaBytes = []byte("{}")
+	}
+	_, execErr := s.db.ExecContext(ctx, `
+		UPDATE chat_messages
+		SET status = CASE WHEN status = 'delivered' AND $2 = 'sent' THEN 'delivered' ELSE $2 END,
+		    metadata = COALESCE(metadata, '{}'::jsonb) || $3::jsonb
+		WHERE id = $1
+	`, msgUUID, status, string(metaBytes))
+	if execErr != nil {
+		log.Printf("[ChatSendOutbound] Failed to update chat_messages %s status=%s: %v", msgUUID, status, execErr)
+	}
 }
 
 // SendOutboundMessage ส่งข้อความตอบกลับลูกค้าไปยัง LINE หรือ Facebook/Instagram โดยตรงผ่าน chat_channels
@@ -633,6 +655,10 @@ func (s *ChatNotificationService) SendOutboundMessage(ctx context.Context, input
 	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
+		s.updateOutboundMessageDelivery(ctx, input.MessageID, "failed", map[string]interface{}{
+			"send_error": err.Error(),
+			"failed_at":  time.Now().UTC().Format(time.RFC3339),
+		})
 		return nil, fmt.Errorf("ส่งข้อความไปยัง %s ไม่สำเร็จ: %w", platform, err)
 	}
 	defer resp.Body.Close()
@@ -640,15 +666,43 @@ func (s *ChatNotificationService) SendOutboundMessage(ctx context.Context, input
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		log.Printf("[ChatSendOutbound] %s (%s) HTTP %d: %s", platform, brand, resp.StatusCode, string(respBody))
-		return nil, fmt.Errorf("%s API error (HTTP %d): %s", strings.ToUpper(platform), resp.StatusCode, string(respBody))
+		errMsg := fmt.Sprintf("%s API error (HTTP %d): %s", strings.ToUpper(platform), resp.StatusCode, string(respBody))
+		s.updateOutboundMessageDelivery(ctx, input.MessageID, "failed", map[string]interface{}{
+			"send_error": errMsg,
+			"failed_at":  time.Now().UTC().Format(time.RFC3339),
+		})
+		return nil, fmt.Errorf("%s", errMsg)
 	}
 
-	log.Printf("[ChatSendOutbound] Sent via %s (%s) to %s (channel=%s)", platform, brand, platformUserID, channelID)
+	var extMsgID string
+	var parsedResp map[string]interface{}
+	if err := json.Unmarshal(respBody, &parsedResp); err == nil {
+		if mid, ok := parsedResp["message_id"].(string); ok && strings.TrimSpace(mid) != "" {
+			extMsgID = strings.TrimSpace(mid)
+		} else if sentMsgs, ok := parsedResp["sentMessages"].([]interface{}); ok && len(sentMsgs) > 0 {
+			if firstObj, ok := sentMsgs[0].(map[string]interface{}); ok {
+				if lid, ok := firstObj["id"].(string); ok && strings.TrimSpace(lid) != "" {
+					extMsgID = strings.TrimSpace(lid)
+				}
+			}
+		}
+	}
+
+	confirmMeta := map[string]interface{}{
+		"confirmed_at": time.Now().UTC().Format(time.RFC3339),
+	}
+	if extMsgID != "" {
+		confirmMeta["external_message_id"] = extMsgID
+	}
+	s.updateOutboundMessageDelivery(ctx, input.MessageID, "sent", confirmMeta)
+
+	log.Printf("[ChatSendOutbound] Sent via %s (%s) to %s (channel=%s, ext_id=%s)", platform, brand, platformUserID, channelID, extMsgID)
 
 	return &ChatSendOutboundOutput{
-		Success:  true,
-		Platform: platform,
-		Brand:    brand,
-		Message:  "sent",
+		Success:           true,
+		Platform:          platform,
+		Brand:             brand,
+		Message:           "sent",
+		ExternalMessageID: extMsgID,
 	}, nil
 }

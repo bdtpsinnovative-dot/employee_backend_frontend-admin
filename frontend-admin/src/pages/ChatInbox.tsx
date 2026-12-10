@@ -633,12 +633,94 @@ export default function ChatInbox() {
           }
         }
       )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'chat_messages' },
+        (payload) => {
+          const updatedMsg = payload.new as ChatMessage;
+          if (updatedMsg.conversation_id === currentConvIdRef.current) {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === updatedMsg.id ? { ...m, ...updatedMsg } : m))
+            );
+          }
+        }
+      )
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
   }, [soundEnabled, patchParams]);
+
+  const dispatchOutboundAndTrack = async (
+    savedMsg: ChatMessage,
+    conv: ChatConversation,
+    opts: { content: string; messageType: 'text' | 'image' | 'file'; mediaUrl?: string }
+  ) => {
+    try {
+      const apiRes: any = await api.post('/api/chat/send', {
+        conversation_id: conv.id,
+        message_id: savedMsg.id,
+        content: opts.content,
+        message_type: opts.messageType,
+        media_url: opts.mediaUrl || '',
+      });
+      const extId = apiRes?.data?.data?.external_message_id ?? apiRes?.data?.external_message_id ?? null;
+      const nextMeta = {
+        confirmed_at: new Date().toISOString(),
+        ...(extId ? { external_message_id: extId } : {}),
+      };
+
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === savedMsg.id
+            ? {
+                ...m,
+                status: m.status === 'delivered' ? 'delivered' : 'sent',
+                metadata: { ...nextMeta, ...(m.metadata || {}) },
+              }
+            : m
+        )
+      );
+    } catch (sendErr: any) {
+      const errText = sendErr?.response?.data?.error || sendErr?.message || 'Unknown error';
+      const failMeta = {
+        ...(savedMsg.metadata || {}),
+        send_error: errText,
+        failed_at: new Date().toISOString(),
+      };
+      await supabase
+        .from('chat_messages')
+        .update({ status: 'failed', metadata: failMeta })
+        .eq('id', savedMsg.id);
+
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === savedMsg.id
+            ? { ...m, status: 'failed', metadata: { ...(m.metadata || {}), ...failMeta } }
+            : m
+        )
+      );
+      alert('บันทึกข้อความแล้ว แต่ส่งออกไปหาลูกค้าไม่สำเร็จ: ' + errText);
+    }
+  };
+
+  const handleRetryMessage = async (msg: ChatMessage) => {
+    if (!selectedConv) return;
+    setMessages((prev) =>
+      prev.map((m) => (m.id === msg.id ? { ...m, status: 'sending' } : m))
+    );
+    await supabase
+      .from('chat_messages')
+      .update({ status: 'sending' })
+      .eq('id', msg.id);
+
+    await dispatchOutboundAndTrack(msg, selectedConv, {
+      content: msg.content,
+      messageType: (msg.message_type === 'image' || msg.message_type === 'file') ? msg.message_type : 'text',
+      mediaUrl: msg.media_url || undefined,
+    });
+  };
 
   // 4. Send Message Handler
   const handleSendMessage = async (textToSend?: string) => {
@@ -695,7 +777,7 @@ export default function ChatInbox() {
           sender_avatar: senderAvatar,
           message_type: 'text',
           content,
-          status: 'sent',
+          status: 'sending',
           metadata: {
             sender_id: senderId,
             sender_auth_id: currentUser?.auth_id || null,
@@ -763,17 +845,10 @@ export default function ChatInbox() {
           throw new Error(`Webhook error (HTTP ${res.status}): ${errText || 'ไม่สามารถส่งออกได้'}`);
         }
       } else {
-        try {
-          await api.post('/api/chat/send', {
-            conversation_id: selectedConv.id,
-            content,
-          });
-        } catch (sendErr: any) {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === savedMsg.id ? { ...m, status: 'failed' } : m))
-          );
-          alert('บันทึกข้อความแล้ว แต่ส่งออกไปหาลูกค้าไม่สำเร็จ: ' + (sendErr?.message || 'Unknown error'));
-        }
+        await dispatchOutboundAndTrack(savedMsg as ChatMessage, selectedConv, {
+          content,
+          messageType: 'text',
+        });
       }
     } catch (err: any) {
       console.error('Failed to send message:', err);
@@ -844,7 +919,7 @@ export default function ChatInbox() {
           message_type: messageType,
           content,
           media_url: mediaUrl,
-          status: 'sent',
+          status: 'sending',
           metadata: {
             sender_id: senderId,
             sender_auth_id: currentUser?.auth_id || null,
@@ -882,19 +957,11 @@ export default function ChatInbox() {
         );
       }
 
-      try {
-        await api.post('/api/chat/send', {
-          conversation_id: selectedConv.id,
-          content,
-          message_type: messageType,
-          media_url: mediaUrl,
-        });
-      } catch (sendErr: any) {
-        setMessages((prev) =>
-          prev.map((m) => (m.id === savedMsg.id ? { ...m, status: 'failed' } : m))
-        );
-        alert('อัปโหลดและบันทึกไฟล์แล้ว แต่ส่งออกไปหาลูกค้าไม่สำเร็จ: ' + (sendErr?.message || 'Unknown error'));
-      }
+      await dispatchOutboundAndTrack(savedMsg as ChatMessage, selectedConv, {
+        content,
+        messageType,
+        mediaUrl,
+      });
     } catch (err: any) {
       console.error('Failed to send media:', err);
       alert('ส่งรูป/ไฟล์ไม่สำเร็จ: ' + (err?.message || 'Unknown error'));
@@ -3731,8 +3798,62 @@ export default function ChatInbox() {
                               hour: '2-digit',
                               minute: '2-digit',
                             })}
-                            {msg.status === 'sending' && ' (กำลังส่ง...)'}
                           </span>
+                          {isAgent && (
+                            <>
+                              {msg.status === 'sending' && (
+                                <span style={{ color: '#9ca3af' }}>· กำลังส่ง...</span>
+                              )}
+                              {msg.status === 'failed' && (
+                                <span
+                                  title={msg.metadata?.send_error || 'ส่งไม่สำเร็จ'}
+                                  style={{ color: '#ef4444', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                                >
+                                  · ส่งไม่สำเร็จ
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleRetryMessage(msg)}
+                                    style={{
+                                      background: 'none',
+                                      border: 'none',
+                                      padding: 0,
+                                      color: '#2563eb',
+                                      textDecoration: 'underline',
+                                      cursor: 'pointer',
+                                      fontSize: '0.65rem',
+                                      fontWeight: 600,
+                                    }}
+                                  >
+                                    ลองส่งใหม่
+                                  </button>
+                                </span>
+                              )}
+                              {msg.status !== 'sending' && msg.status !== 'failed' && msg.metadata?.read_at && (
+                                <span
+                                  title={`ลูกค้าอ่านแล้วเมื่อ ${new Date(msg.metadata.read_at).toLocaleString('th-TH')}`}
+                                  style={{ color: '#2563eb', fontWeight: 600 }}
+                                >
+                                  · ✓✓ อ่านแล้ว
+                                </span>
+                              )}
+                              {msg.status === 'delivered' && !msg.metadata?.read_at && (
+                                <span
+                                  title={msg.metadata?.delivered_at ? `ส่งถึงลูกค้าเมื่อ ${new Date(msg.metadata.delivered_at).toLocaleString('th-TH')}` : 'ส่งถึงเครื่องลูกค้าแล้ว'}
+                                  style={{ color: '#10b981', fontWeight: 600 }}
+                                >
+                                  · ✓✓ ส่งถึงลูกค้าแล้ว
+                                </span>
+                              )}
+                              {msg.status === 'sent' && !msg.metadata?.read_at && (
+                                <span
+                                  title="เซิร์ฟเวอร์ปลายทางรับข้อความแล้ว"
+                                  style={{ color: '#6b7280' }}
+                                >
+                                  · ✓ ส่งแล้ว
+                                </span>
+                              )}
+                            </>
+                          )}
                         </div>
                       </div>
 
