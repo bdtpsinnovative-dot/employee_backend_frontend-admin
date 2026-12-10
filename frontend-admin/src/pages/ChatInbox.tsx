@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Search,
@@ -167,6 +167,8 @@ export default function ChatInbox() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loadingConvs, setLoadingConvs] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
   const [inputMessage, setInputMessage] = useState('');
   const [sending, setSending] = useState(false);
   const [sendErrorModal, setSendErrorModal] = useState<{
@@ -329,19 +331,49 @@ export default function ChatInbox() {
   const [isEditingName, setIsEditingName] = useState(false);
   const [editNameValue, setEditNameValue] = useState('');
 
+  const MESSAGE_PAGE_SIZE = 40;
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
   const currentConvIdRef = useRef<string | null>(null);
+  const shouldScrollToBottomRef = useRef(true);
+  const prevScrollHeightRef = useRef<number | null>(null);
 
   currentConvIdRef.current = selectedConv?.id || null;
 
   // Auto scroll to bottom of messages
-  const scrollToBottom = (smooth = true) => {
+  const scrollToBottom = useCallback((smooth = false) => {
+    const el = messagesContainerRef.current;
+    if (el) {
+      if (smooth) {
+        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
+      return;
+    }
     messagesEndRef.current?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto' });
-  };
+  }, []);
 
-  useEffect(() => {
-    scrollToBottom(false);
-  }, [messages]);
+  useLayoutEffect(() => {
+    const el = messagesContainerRef.current;
+    if (prevScrollHeightRef.current !== null && el) {
+      const diff = el.scrollHeight - prevScrollHeightRef.current;
+      el.scrollTop = Math.max(0, diff);
+      prevScrollHeightRef.current = null;
+      return;
+    }
+    if (shouldScrollToBottomRef.current) {
+      scrollToBottom(false);
+      const raf = requestAnimationFrame(() => scrollToBottom(false));
+      const t = setTimeout(() => {
+        if (shouldScrollToBottomRef.current) scrollToBottom(false);
+      }, 80);
+      return () => {
+        cancelAnimationFrame(raf);
+        clearTimeout(t);
+      };
+    }
+  }, [messages, scrollToBottom]);
 
   // Play notification sound
   const playNotificationSound = () => {
@@ -384,20 +416,28 @@ export default function ChatInbox() {
     }
   }, []);
 
-  // 2. Fetch Messages for Selected Conversation
+  // 2. Fetch Latest Messages for Selected Conversation (Paginated)
   const fetchMessages = useCallback(async (convId: string) => {
+    shouldScrollToBottomRef.current = true;
+    prevScrollHeightRef.current = null;
+    setHasMoreMessages(false);
     setLoadingMessages(true);
     try {
       const { data, error } = await supabase
         .from('chat_messages')
         .select('*')
         .eq('conversation_id', convId)
-        .order('created_at', { ascending: true });
+        .order('created_at', { ascending: false })
+        .limit(MESSAGE_PAGE_SIZE + 1);
 
       if (error) {
         console.error('Error fetching messages:', error);
       } else {
-        setMessages(data || []);
+        const rows = data || [];
+        const hasMore = rows.length > MESSAGE_PAGE_SIZE;
+        const page = hasMore ? rows.slice(0, MESSAGE_PAGE_SIZE) : rows;
+        setHasMoreMessages(hasMore);
+        setMessages([...page].reverse());
       }
 
       // Mark unread as read in this conversation
@@ -415,6 +455,56 @@ export default function ChatInbox() {
       setLoadingMessages(false);
     }
   }, []);
+
+  // Load older messages when scrolling up
+  const loadOlderMessages = useCallback(async () => {
+    const convId = currentConvIdRef.current;
+    if (!convId || loadingOlderMessages || !hasMoreMessages || messages.length === 0) return;
+
+    const oldest = messages[0];
+    if (!oldest?.created_at) return;
+
+    const el = messagesContainerRef.current;
+    prevScrollHeightRef.current = el ? el.scrollHeight : null;
+    shouldScrollToBottomRef.current = false;
+    setLoadingOlderMessages(true);
+    try {
+      const { data, error } = await supabase
+        .from('chat_messages')
+        .select('*')
+        .eq('conversation_id', convId)
+        .lt('created_at', oldest.created_at)
+        .order('created_at', { ascending: false })
+        .limit(MESSAGE_PAGE_SIZE + 1);
+
+      if (error) {
+        console.error('Error loading older messages:', error);
+        prevScrollHeightRef.current = null;
+        return;
+      }
+
+      const rows = data || [];
+      const hasMore = rows.length > MESSAGE_PAGE_SIZE;
+      const olderBatch = (hasMore ? rows.slice(0, MESSAGE_PAGE_SIZE) : rows).reverse();
+      setHasMoreMessages(hasMore);
+
+      if (olderBatch.length === 0) {
+        prevScrollHeightRef.current = null;
+        return;
+      }
+
+      setMessages((prev) => {
+        const existingIds = new Set(prev.map((m) => m.id));
+        const uniqueOlder = olderBatch.filter((m) => !existingIds.has(m.id));
+        return [...uniqueOlder, ...prev];
+      });
+    } catch (err) {
+      console.error('Failed to load older messages:', err);
+      prevScrollHeightRef.current = null;
+    } finally {
+      setLoadingOlderMessages(false);
+    }
+  }, [hasMoreMessages, loadingOlderMessages, messages]);
 
   // Load channels
   const fetchChannels = useCallback(async () => {
@@ -784,6 +874,7 @@ export default function ChatInbox() {
       if (!content) return;
     }
 
+    shouldScrollToBottomRef.current = true;
     setSending(true);
     if (textToSend === undefined) {
       setInputMessage('');
@@ -901,6 +992,7 @@ export default function ChatInbox() {
     const messageType: 'image' | 'file' = isImage ? 'image' : 'file';
     const content = isImage ? '📷 [รูปภาพ]' : `📎 [ไฟล์: ${file.name}]`;
 
+    shouldScrollToBottomRef.current = true;
     setUploadingMedia(true);
     const senderId = currentUser?.id || null;
     const senderName = currentUser
@@ -3740,6 +3832,15 @@ export default function ChatInbox() {
 
             {/* Message Thread Area */}
             <div
+              ref={messagesContainerRef}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                const isNearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+                shouldScrollToBottomRef.current = isNearBottom;
+                if (el.scrollTop < 80 && hasMoreMessages && !loadingOlderMessages && !loadingMessages) {
+                  void loadOlderMessages();
+                }
+              }}
               style={{
                 flex: 1,
                 overflowY: 'auto',
@@ -3751,6 +3852,27 @@ export default function ChatInbox() {
                 minHeight: 0,
               }}
             >
+              {!loadingMessages && hasMoreMessages && (
+                <div style={{ display: 'flex', justifyContent: 'center', paddingBottom: '6px' }}>
+                  <button
+                    type="button"
+                    onClick={() => void loadOlderMessages()}
+                    disabled={loadingOlderMessages}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: '999px',
+                      border: '1px solid var(--border)',
+                      background: 'var(--surface)',
+                      color: 'var(--text-secondary)',
+                      fontSize: '0.75rem',
+                      fontWeight: 600,
+                      cursor: loadingOlderMessages ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {loadingOlderMessages ? 'กำลังโหลดข้อความเก่า...' : '↑ โหลดข้อความเก่าเพิ่มเติม'}
+                  </button>
+                </div>
+              )}
               {loadingMessages ? (
                 <div style={{ textAlign: 'center', padding: '32px', color: 'var(--text-secondary)' }}>
                   กำลังโหลดข้อความ...
@@ -3951,6 +4073,11 @@ export default function ChatInbox() {
                                 alt="รูปภาพจากแชท"
                                 loading="lazy"
                                 referrerPolicy="no-referrer"
+                                onLoad={() => {
+                                  if (shouldScrollToBottomRef.current) {
+                                    scrollToBottom(false);
+                                  }
+                                }}
                                 style={{
                                   maxWidth: '260px',
                                   maxHeight: '300px',
