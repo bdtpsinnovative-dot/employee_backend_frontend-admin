@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Nattamon123/employee/backend/internal/service"
 	"github.com/gin-gonic/gin"
@@ -147,6 +148,14 @@ func (h *UploadHandler) UploadImage(c *gin.Context) {
 		ext = ".webp" // default to webp since flutter will send webp
 	}
 	fileName := fmt.Sprintf("%s%s", uuid.New().String(), ext)
+	folder := strings.TrimSpace(c.Query("folder"))
+	if folder == "" {
+		folder = strings.TrimSpace(c.PostForm("folder"))
+	}
+	if folder == "chat-media" {
+		bkk := time.FixedZone("Asia/Bangkok", 7*3600)
+		fileName = fmt.Sprintf("chat-media/%s/%s", time.Now().In(bkk).Format("2006-01"), fileName)
+	}
 
 	contentType := header.Header.Get("Content-Type")
 	if contentType == "" {
@@ -215,13 +224,23 @@ func (h *UploadHandler) DeleteUpload(c *gin.Context) {
 	}
 
 	objectKey := strings.TrimPrefix(rawURL, "r2://")
-	if objectKey == "" || filepath.Base(objectKey) != objectKey || strings.Contains(objectKey, `\`) {
+	if objectKey == "" || strings.Contains(objectKey, `\`) || strings.Contains(objectKey, "..") {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "ชื่อไฟล์ไม่ถูกต้อง"})
 		return
 	}
 
-	extension := filepath.Ext(objectKey)
-	fileID := strings.TrimSuffix(objectKey, extension)
+	baseName := filepath.Base(objectKey)
+	if objectKey != baseName {
+		// Allow only chat-media/YYYY-MM/<uuid>.<ext>
+		parts := strings.Split(objectKey, "/")
+		if len(parts) != 3 || parts[0] != "chat-media" || len(parts[1]) != 7 || parts[2] != baseName {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "ชื่อไฟล์ไม่ถูกต้อง"})
+			return
+		}
+	}
+
+	extension := filepath.Ext(baseName)
+	fileID := strings.TrimSuffix(baseName, extension)
 	if extension == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "ชื่อไฟล์ไม่ถูกต้อง"})
 		return

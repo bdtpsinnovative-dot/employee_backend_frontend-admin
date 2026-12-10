@@ -910,7 +910,7 @@ export default function ChatInbox() {
     const optimisticId = `temp-media-${Date.now()}`;
 
     try {
-      const uploaded = await uploadFile(file, { confirmCompression: false });
+      const uploaded = await uploadFile(file, { confirmCompression: false, folder: 'chat-media' });
       const mediaUrl = resolveChatMediaUrl(uploaded?.url || '');
       if (!mediaUrl) {
         throw new Error('ไม่ได้รับ URL ไฟล์จากเซิร์ฟเวอร์');

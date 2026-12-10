@@ -696,6 +696,7 @@ interface UploadFileOptions {
   onProgress?: (progress: number) => void;
   signal?: AbortSignal;
   confirmCompression?: boolean;
+  folder?: 'chat-media';
 }
 
 export class UploadCancelledError extends Error {
@@ -732,6 +733,7 @@ export async function uploadFile(file: File, options: UploadFileOptions = {}): P
   const formData = new FormData();
   formData.append('file', optimizedFile);
   const { data } = await api.post('/api/upload', formData, {
+    params: options.folder ? { folder: options.folder } : undefined,
     headers: {
       'Content-Type': 'multipart/form-data',
     },
