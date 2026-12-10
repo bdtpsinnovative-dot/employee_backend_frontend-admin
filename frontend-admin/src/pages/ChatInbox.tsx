@@ -166,6 +166,13 @@ export default function ChatInbox() {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [inputMessage, setInputMessage] = useState('');
   const [sending, setSending] = useState(false);
+  const [sendErrorModal, setSendErrorModal] = useState<{
+    title: string;
+    message: string;
+    detail?: string;
+    is24hWindow?: boolean;
+    retryMsg?: ChatMessage;
+  } | null>(null);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [pendingAttachments, setPendingAttachments] = useState<
     Array<{ id: string; file: File; previewUrl: string | null; isImage: boolean }>
@@ -685,15 +692,15 @@ export default function ChatInbox() {
     } catch (sendErr: any) {
       const rawErr = sendErr?.response?.data?.error || sendErr?.message || 'Unknown error';
       let errText = rawErr;
+      let is24hWindow = false;
       const jsonIdx = typeof rawErr === 'string' ? rawErr.indexOf('{') : -1;
       if (jsonIdx !== -1) {
         try {
           const parsedErr = JSON.parse(rawErr.slice(jsonIdx));
           const apiMsg = parsedErr?.error?.message || parsedErr?.message;
           if (apiMsg) {
-            errText = apiMsg.includes('(#10)')
-              ? 'เกินช่วงเวลา 24 ชม. ที่ลูกค้าทักมาล่าสุด (กฎของ Meta ต้องรอให้ลูกค้าทักมาก่อน): ' + apiMsg
-              : apiMsg;
+            is24hWindow = apiMsg.includes('(#10)') || apiMsg.includes('นอกช่วงเวลาที่อนุญาต') || apiMsg.includes('outside the allowed window');
+            errText = apiMsg;
           }
         } catch {
           // keep rawErr
@@ -709,14 +716,23 @@ export default function ChatInbox() {
         .update({ status: 'failed', metadata: failMeta })
         .eq('id', savedMsg.id);
 
+      const failedMsg: ChatMessage = {
+        ...savedMsg,
+        status: 'failed',
+        metadata: { ...(savedMsg.metadata || {}), ...failMeta },
+      };
       setMessages((prev) =>
-        prev.map((m) =>
-          m.id === savedMsg.id
-            ? { ...m, status: 'failed', metadata: { ...(m.metadata || {}), ...failMeta } }
-            : m
-        )
+        prev.map((m) => (m.id === savedMsg.id ? failedMsg : m))
       );
-      alert('บันทึกข้อความแล้ว แต่ส่งออกไปหาลูกค้าไม่สำเร็จ: ' + errText);
+      setSendErrorModal({
+        title: is24hWindow ? 'เกินช่วงเวลา 24 ชม. ของ Meta' : 'ส่งข้อความออกไปหาลูกค้าไม่สำเร็จ',
+        message: is24hWindow
+          ? 'ลูกค้าไม่ได้ทักเข้ามาในเพจเกิน 24 ชั่วโมงแล้ว ตามกฎของ Facebook / Instagram ระบบภายนอกจะไม่สามารถส่งข้อความทักซ้ำได้จนกว่าลูกค้าจะทักมาใหม่'
+          : 'ระบบบันทึกข้อความไว้ในประวัติแชทแล้ว แต่ปลายทางปฏิเสธการส่งข้อความ',
+        detail: errText,
+        is24hWindow,
+        retryMsg: is24hWindow ? undefined : failedMsg,
+      });
     }
   };
 
@@ -5712,6 +5728,125 @@ export default function ChatInbox() {
                 boxShadow: '0 10px 40px rgba(0,0,0,0.6)',
               }}
             />
+          </div>
+        </div>
+      )}
+
+      {/* Center Modal for Outbound Send Error */}
+      {sendErrorModal && (
+        <div
+          onClick={() => setSendErrorModal(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 10000,
+            background: 'rgba(15, 23, 42, 0.48)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '440px',
+              background: '#FFFFFF',
+              borderRadius: '20px',
+              padding: '24px',
+              boxShadow: '0 24px 48px rgba(15, 23, 42, 0.22)',
+              border: '1px solid #E2E8F0',
+              textAlign: 'center',
+            }}
+          >
+            <div
+              style={{
+                width: '52px',
+                height: '52px',
+                borderRadius: '50%',
+                margin: '0 auto 14px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: sendErrorModal.is24hWindow ? '#FEF3C7' : '#FEE2E2',
+                color: sendErrorModal.is24hWindow ? '#D97706' : '#DC2626',
+              }}
+            >
+              {sendErrorModal.is24hWindow ? <Clock size={26} /> : <AlertCircle size={26} />}
+            </div>
+
+            <h3 style={{ margin: '0 0 8px', fontSize: '1.05rem', fontWeight: 700, color: '#0F172A' }}>
+              {sendErrorModal.title}
+            </h3>
+
+            <p style={{ margin: '0 0 14px', fontSize: '0.86rem', lineHeight: 1.55, color: '#475569' }}>
+              {sendErrorModal.message}
+            </p>
+
+            {sendErrorModal.detail && (
+              <div
+                style={{
+                  background: '#F8FAFC',
+                  border: '1px solid #E2E8F0',
+                  borderRadius: '12px',
+                  padding: '10px 12px',
+                  marginBottom: '18px',
+                  fontSize: '0.75rem',
+                  color: '#64748B',
+                  textAlign: 'left',
+                  wordBreak: 'break-word',
+                  maxHeight: '110px',
+                  overflowY: 'auto',
+                }}
+              >
+                {sendErrorModal.detail}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'center' }}>
+              {sendErrorModal.retryMsg && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const msgToRetry = sendErrorModal.retryMsg!;
+                    setSendErrorModal(null);
+                    void handleRetryMessage(msgToRetry);
+                  }}
+                  style={{
+                    flex: 1,
+                    padding: '10px 16px',
+                    borderRadius: '12px',
+                    border: '1px solid #CBD5E1',
+                    background: '#FFFFFF',
+                    color: '#0F172A',
+                    fontSize: '0.85rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  ลองส่งใหม่
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSendErrorModal(null)}
+                style={{
+                  flex: 1,
+                  padding: '10px 16px',
+                  borderRadius: '12px',
+                  border: 'none',
+                  background: '#0F172A',
+                  color: '#FFFFFF',
+                  fontSize: '0.85rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                เข้าใจแล้ว
+              </button>
+            </div>
           </div>
         </div>
       )}
