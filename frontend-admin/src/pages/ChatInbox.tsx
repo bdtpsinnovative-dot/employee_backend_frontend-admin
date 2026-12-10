@@ -683,7 +683,22 @@ export default function ChatInbox() {
         )
       );
     } catch (sendErr: any) {
-      const errText = sendErr?.response?.data?.error || sendErr?.message || 'Unknown error';
+      const rawErr = sendErr?.response?.data?.error || sendErr?.message || 'Unknown error';
+      let errText = rawErr;
+      const jsonIdx = typeof rawErr === 'string' ? rawErr.indexOf('{') : -1;
+      if (jsonIdx !== -1) {
+        try {
+          const parsedErr = JSON.parse(rawErr.slice(jsonIdx));
+          const apiMsg = parsedErr?.error?.message || parsedErr?.message;
+          if (apiMsg) {
+            errText = apiMsg.includes('(#10)')
+              ? 'เกินช่วงเวลา 24 ชม. ที่ลูกค้าทักมาล่าสุด (กฎของ Meta ต้องรอให้ลูกค้าทักมาก่อน): ' + apiMsg
+              : apiMsg;
+          }
+        } catch {
+          // keep rawErr
+        }
+      }
       const failMeta = {
         ...(savedMsg.metadata || {}),
         send_error: errText,
