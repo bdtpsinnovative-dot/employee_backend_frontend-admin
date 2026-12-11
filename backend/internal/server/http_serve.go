@@ -124,6 +124,7 @@ func New(cfg *config.Config) (*Server, error) {
 		notifSvc,
 	)
 	reminderSvc.StartBackgroundWorker(context.Background())
+	chatNotifSvc.StartMetaFallbackSync(context.Background())
 	reminderH := handler.NewAttendanceReminderHandler(reminderSvc)
 
 	maintenanceGate := middleware.NewMaintenanceGate()
