@@ -45,6 +45,7 @@ type metaGraphConversationsResp struct {
 type metaGraphMessage struct {
 	ID          string `json:"id"`
 	Message     string `json:"message"`
+	Sticker     string `json:"sticker"`
 	CreatedTime string `json:"created_time"`
 	From        *struct {
 		ID   string `json:"id"`
@@ -77,14 +78,14 @@ func (s *ChatNotificationService) StartMetaFallbackSync(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		}
-		s.runMetaFallbackSyncOnce(ctx)
+		s.runMetaFallbackSyncOnce(ctx, true)
 
 		ticker := time.NewTicker(3 * time.Minute)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
-				s.runMetaFallbackSyncOnce(ctx)
+				s.runMetaFallbackSyncOnce(ctx, false)
 			case <-ctx.Done():
 				return
 			}
@@ -93,7 +94,7 @@ func (s *ChatNotificationService) StartMetaFallbackSync(ctx context.Context) {
 	log.Println("[MetaFallbackSync] Background fallback sync started (every 3m)")
 }
 
-func (s *ChatNotificationService) runMetaFallbackSyncOnce(parentCtx context.Context) {
+func (s *ChatNotificationService) runMetaFallbackSyncOnce(parentCtx context.Context, verbose bool) {
 	ctx, cancel := context.WithTimeout(parentCtx, 45*time.Second)
 	defer cancel()
 
@@ -105,7 +106,6 @@ func (s *ChatNotificationService) runMetaFallbackSyncOnce(parentCtx context.Cont
 		       COALESCE(channel_access_token, '') AS channel_access_token
 		FROM chat_channels
 		WHERE LOWER(platform) IN ('facebook', 'instagram')
-		  AND is_active = true
 		  AND COALESCE(channel_id, '') <> ''
 		  AND COALESCE(channel_access_token, '') <> ''
 	`)
@@ -116,9 +116,13 @@ func (s *ChatNotificationService) runMetaFallbackSyncOnce(parentCtx context.Cont
 
 	httpClient := &http.Client{Timeout: 10 * time.Second}
 	cutoff := time.Now().Add(-48 * time.Hour)
+	totalRecovered := 0
 
 	for _, ch := range channels {
-		s.syncSingleMetaChannel(ctx, httpClient, ch, cutoff)
+		totalRecovered += s.syncSingleMetaChannel(ctx, httpClient, ch, cutoff)
+	}
+	if verbose || totalRecovered > 0 {
+		log.Printf("[MetaFallbackSync] Sync cycle done: checked %d channel(s), recovered %d message(s)", len(channels), totalRecovered)
 	}
 }
 
@@ -127,13 +131,13 @@ func (s *ChatNotificationService) syncSingleMetaChannel(
 	httpClient *http.Client,
 	ch metaChannelRow,
 	cutoff time.Time,
-) {
+) int {
 	platParam := ""
 	if ch.Platform == "instagram" {
 		platParam = "&platform=instagram"
 	}
 	endpoint := fmt.Sprintf(
-		"https://graph.facebook.com/v21.0/%s/conversations?limit=10%s&fields=id,updated_time,senders,messages.limit(5){id,message,from,created_time,attachments}&access_token=%s",
+		"https://graph.facebook.com/v21.0/%s/conversations?limit=10%s&fields=id,updated_time,senders,messages.limit(5){id,message,sticker,from,created_time,attachments}&access_token=%s",
 		url.PathEscape(ch.ChannelID),
 		platParam,
 		url.QueryEscape(strings.TrimSpace(ch.AccessToken)),
@@ -141,23 +145,32 @@ func (s *ChatNotificationService) syncSingleMetaChannel(
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return
+		return 0
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return
+		log.Printf("[MetaFallbackSync] HTTP error for %s/%s: %v", ch.Platform, ch.BrandSlug, err)
+		return 0
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return
+		if ch.Platform == "facebook" {
+			log.Printf("[MetaFallbackSync] Graph HTTP %d for %s/%s: %s", resp.StatusCode, ch.Platform, ch.BrandSlug, string(body))
+		}
+		return 0
 	}
 
 	var parsed metaGraphConversationsResp
 	if err := json.Unmarshal(body, &parsed); err != nil || parsed.Error != nil {
-		return
+		if parsed.Error != nil && ch.Platform == "facebook" {
+			log.Printf("[MetaFallbackSync] Graph error for %s/%s: %s", ch.Platform, ch.BrandSlug, parsed.Error.Message)
+		}
+		return 0
 	}
+
+	channelRecovered := 0
 
 	for _, thread := range parsed.Data {
 		var custID, custName string
@@ -194,7 +207,7 @@ func (s *ChatNotificationService) syncSingleMetaChannel(
 				continue
 			}
 			hasAtt := m.Attachments != nil && len(m.Attachments.Data) > 0
-			if strings.TrimSpace(m.Message) == "" && !hasAtt {
+			if strings.TrimSpace(m.Message) == "" && strings.TrimSpace(m.Sticker) == "" && !hasAtt {
 				continue
 			}
 			custMsgs = append(custMsgs, m)
@@ -228,6 +241,8 @@ func (s *ChatNotificationService) syncSingleMetaChannel(
 				continue
 			}
 
+			msgType, mediaURL, msgContent := extractMetaGraphMessage(m)
+
 			if convExists {
 				var dupCount int
 				_ = s.db.QueryRowContext(ctx, `
@@ -237,17 +252,18 @@ func (s *ChatNotificationService) syncSingleMetaChannel(
 					  AND (
 					    metadata->>'external_message_id' = $2
 					    OR (
-					      sender_type = 'customer'
+					      COALESCE(metadata->>'external_message_id', '') = ''
+					      AND sender_type = 'customer'
+					      AND content = $4
 					      AND ABS(EXTRACT(EPOCH FROM (created_at - $3::timestamptz))) < 15
 					    )
 					  )
-				`, convID, m.ID, msgTime.UTC()).Scan(&dupCount)
+				`, convID, m.ID, msgTime.UTC(), msgContent).Scan(&dupCount)
 				if dupCount > 0 {
 					continue
 				}
 			}
 
-			msgType, mediaURL, msgContent := extractMetaGraphMessage(m)
 			if !convExists {
 				newID := uuid.New()
 				metaJSON, _ := json.Marshal(map[string]interface{}{
@@ -262,6 +278,7 @@ func (s *ChatNotificationService) syncSingleMetaChannel(
 					RETURNING id
 				`, newID, ch.Platform, custID, custName, ch.BrandSlug, msgContent, msgTime.UTC(), metaJSON).Scan(&convID)
 				if err != nil {
+					log.Printf("[MetaFallbackSync] insert conv failed for %s (%s/%s): %v", custName, ch.Platform, ch.BrandSlug, err)
 					break
 				}
 				convExists = true
@@ -281,7 +298,9 @@ func (s *ChatNotificationService) syncSingleMetaChannel(
 					media_url, content, status, created_at, metadata
 				) VALUES ($1, 'customer', $2, $3, $4, $5, 'sent', $6, $7)
 			`, convID, custName, msgType, mediaParam, msgContent, msgTime.UTC(), msgMetaJSON)
-			if insErr == nil {
+			if insErr != nil {
+				log.Printf("[MetaFallbackSync] insert msg failed for %s (%s/%s): %v", custName, ch.Platform, ch.BrandSlug, insErr)
+			} else {
 				insertedCount++
 				newestPreview = msgContent
 				if msgTime.After(newestTime) {
@@ -291,8 +310,9 @@ func (s *ChatNotificationService) syncSingleMetaChannel(
 		}
 
 		if insertedCount > 0 && convExists {
+			channelRecovered += insertedCount
 			if !existingLastAt.Valid || newestTime.After(existingLastAt.Time) {
-				_, _ = s.db.ExecContext(ctx, `
+				if _, updErr := s.db.ExecContext(ctx, `
 					UPDATE chat_conversations
 					SET last_message = $1,
 					    last_message_at = $2,
@@ -300,11 +320,14 @@ func (s *ChatNotificationService) syncSingleMetaChannel(
 					    status = 'active',
 					    customer_name = CASE WHEN COALESCE(customer_name, '') IN ('', 'ลูกค้า Facebook', 'ลูกค้า Instagram') THEN $4 ELSE customer_name END
 					WHERE id = $5
-				`, newestPreview, newestTime.UTC(), insertedCount, custName, convID)
+				`, newestPreview, newestTime.UTC(), insertedCount, custName, convID); updErr != nil {
+					log.Printf("[MetaFallbackSync] update conv failed for %s: %v", custName, updErr)
+				}
 			}
 			log.Printf("[MetaFallbackSync] Recovered %d missed message(s) for %s (%s/%s)", insertedCount, custName, ch.Platform, ch.BrandSlug)
 		}
 	}
+	return channelRecovered
 }
 
 func parseMetaTime(raw string) (time.Time, error) {
@@ -316,6 +339,12 @@ func parseMetaTime(raw string) (time.Time, error) {
 
 func extractMetaGraphMessage(m metaGraphMessage) (msgType string, mediaURL string, content string) {
 	text := strings.TrimSpace(m.Message)
+	if strings.TrimSpace(m.Sticker) != "" {
+		if text == "" {
+			text = "📷 [สติกเกอร์]"
+		}
+		return "image", strings.TrimSpace(m.Sticker), text
+	}
 	if m.Attachments != nil && len(m.Attachments.Data) > 0 {
 		att := m.Attachments.Data[0]
 		mime := strings.ToLower(att.MimeType)
