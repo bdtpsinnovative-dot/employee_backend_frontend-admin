@@ -665,6 +665,36 @@ func (s *ChatNotificationService) SendOutboundMessage(ctx context.Context, input
 
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		bodyStr := string(respBody)
+		if (platform == "facebook" || platform == "instagram") && isMetaThreadControlError(bodyStr) {
+			log.Printf("[ChatSendOutbound] %s (%s) thread control held by another app, attempting take_thread_control for %s", platform, brand, platformUserID)
+			if takeErr := takeMetaThreadControl(ctx, client, platformUserID, accessToken); takeErr == nil {
+				retryReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payloadBytes))
+				if reqErr == nil {
+					retryReq.Header.Set("Content-Type", "application/json")
+					if authHeader != "" {
+						retryReq.Header.Set("Authorization", authHeader)
+					}
+					if retryResp, doErr := client.Do(retryReq); doErr == nil {
+						retryBody, _ := io.ReadAll(io.LimitReader(retryResp.Body, 4096))
+						retryResp.Body.Close()
+						if retryResp.StatusCode >= 200 && retryResp.StatusCode < 300 {
+							log.Printf("[ChatSendOutbound] Auto-recovered thread control and sent via %s (%s) to %s", platform, brand, platformUserID)
+							respBody = retryBody
+							resp.StatusCode = retryResp.StatusCode
+						} else {
+							bodyStr = string(retryBody)
+							resp.StatusCode = retryResp.StatusCode
+						}
+					}
+				}
+			} else {
+				log.Printf("[ChatSendOutbound] take_thread_control failed for %s (%s): %v", platform, platformUserID, takeErr)
+			}
+		}
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		log.Printf("[ChatSendOutbound] %s (%s) HTTP %d: %s", platform, brand, resp.StatusCode, string(respBody))
 		errMsg := fmt.Sprintf("%s API error (HTTP %d): %s", strings.ToUpper(platform), resp.StatusCode, string(respBody))
 		s.updateOutboundMessageDelivery(ctx, input.MessageID, "failed", map[string]interface{}{
@@ -705,4 +735,38 @@ func (s *ChatNotificationService) SendOutboundMessage(ctx context.Context, input
 		Message:           "sent",
 		ExternalMessageID: extMsgID,
 	}, nil
+}
+
+func isMetaThreadControlError(respBody string) bool {
+	lower := strings.ToLower(respBody)
+	return strings.Contains(respBody, "ควบคุมเธรด") ||
+		strings.Contains(respBody, "แอพอื่น") ||
+		strings.Contains(lower, "another app") ||
+		strings.Contains(lower, "controlling this thread") ||
+		strings.Contains(lower, "thread control") ||
+		strings.Contains(lower, "take_thread_control")
+}
+
+func takeMetaThreadControl(ctx context.Context, client *http.Client, recipientID, pageAccessToken string) error {
+	endpoint := "https://graph.facebook.com/v21.0/me/take_thread_control?access_token=" + url.QueryEscape(pageAccessToken)
+	bodyBytes, _ := json.Marshal(map[string]interface{}{
+		"recipient": map[string]string{
+			"id": recipientID,
+		},
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
+	}
+	return nil
 }

@@ -799,13 +799,25 @@ export default function ChatInbox() {
       const rawErr = sendErr?.response?.data?.error || sendErr?.message || 'Unknown error';
       let errText = rawErr;
       let is24hWindow = false;
+      let isThreadControl = false;
       const jsonIdx = typeof rawErr === 'string' ? rawErr.indexOf('{') : -1;
       if (jsonIdx !== -1) {
         try {
           const parsedErr = JSON.parse(rawErr.slice(jsonIdx));
           const apiMsg = parsedErr?.error?.message || parsedErr?.message;
           if (apiMsg) {
-            is24hWindow = apiMsg.includes('(#10)') || apiMsg.includes('นอกช่วงเวลาที่อนุญาต') || apiMsg.includes('outside the allowed window');
+            isThreadControl =
+              apiMsg.includes('ควบคุมเธรด') ||
+              apiMsg.includes('แอพอื่น') ||
+              apiMsg.includes('another app') ||
+              apiMsg.includes('controlling this thread') ||
+              apiMsg.includes('thread control');
+            is24hWindow =
+              !isThreadControl &&
+              (apiMsg.includes('นอกช่วงเวลาที่อนุญาต') ||
+                apiMsg.includes('outside the allowed window') ||
+                apiMsg.includes('24 hours') ||
+                apiMsg.includes('24 ชั่วโมง'));
             errText = apiMsg;
           }
         } catch {
@@ -831,12 +843,18 @@ export default function ChatInbox() {
         prev.map((m) => (m.id === savedMsg.id ? failedMsg : m))
       );
       setSendErrorModal({
-        title: is24hWindow ? 'เกินช่วงเวลา 24 ชม. ของ Meta' : 'ส่งข้อความออกไปหาลูกค้าไม่สำเร็จ',
+        title: is24hWindow
+          ? 'เกินช่วงเวลา 24 ชม. ของ Meta'
+          : isThreadControl
+            ? 'แชทนี้ถูก Meta Business / AI ถือสิทธิ์อยู่'
+            : 'ส่งข้อความออกไปหาลูกค้าไม่สำเร็จ',
         message: is24hWindow
           ? 'ลูกค้าไม่ได้ทักเข้ามาในเพจเกิน 24 ชั่วโมงแล้ว ตามกฎของ Facebook / Instagram ระบบภายนอกจะไม่สามารถส่งข้อความทักซ้ำได้จนกว่าลูกค้าจะทักมาใหม่'
-          : 'ระบบบันทึกข้อความไว้ในประวัติแชทแล้ว แต่ปลายทางปฏิเสธการส่งข้อความ',
+          : isThreadControl
+            ? 'แอพอื่นหรือ Meta Business AI กำลังควบคุมห้องแชทนี้อยู่ ระบบพยายามดึงสิทธิ์อัตโนมัติแล้วแต่ยังไม่ได้รับสิทธิ์ กรุณากดเปิด Meta Business แล้วตอบกลับลูกค้า 1 ครั้งเพื่อรับช่วงต่อครับ'
+            : 'ระบบบันทึกข้อความไว้ในประวัติแชทแล้ว แต่ปลายทางปฏิเสธการส่งข้อความ',
         detail: errText,
-        is24hWindow,
+        is24hWindow: is24hWindow || isThreadControl,
         retryMsg: is24hWindow ? undefined : failedMsg,
       });
     }
