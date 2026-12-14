@@ -337,8 +337,13 @@ export default function ChatInbox() {
   const currentConvIdRef = useRef<string | null>(null);
   const shouldScrollToBottomRef = useRef(true);
   const prevScrollHeightRef = useRef<number | null>(null);
+  const lastConvSyncAtRef = useRef<string>(new Date().toISOString());
+  const lastWakeSyncMsRef = useRef<number>(0);
+  const latestMsgCreatedAtRef = useRef<string | null>(null);
+  const outboundAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
 
   currentConvIdRef.current = selectedConv?.id || null;
+  latestMsgCreatedAtRef.current = messages.length > 0 ? messages[messages.length - 1].created_at : null;
 
   // Auto scroll to bottom of messages
   const scrollToBottom = useCallback((smooth = false) => {
@@ -375,9 +380,12 @@ export default function ChatInbox() {
     }
   }, [messages, scrollToBottom]);
 
+  const soundEnabledRef = useRef(soundEnabled);
+  soundEnabledRef.current = soundEnabled;
+
   // Play notification sound
-  const playNotificationSound = () => {
-    if (!soundEnabled) return;
+  const playNotificationSound = useCallback(() => {
+    if (!soundEnabledRef.current) return;
     try {
       const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
       const osc = audioCtx.createOscillator();
@@ -394,7 +402,7 @@ export default function ChatInbox() {
     } catch {
       // AudioContext might be blocked until user interacts
     }
-  };
+  }, []);
 
   // 1. Fetch Conversations
   const fetchConversations = useCallback(async () => {
@@ -408,11 +416,71 @@ export default function ChatInbox() {
         console.error('Error fetching chat_conversations:', error);
       } else {
         setConversations(data || []);
+        lastConvSyncAtRef.current = new Date().toISOString();
       }
     } catch (err) {
       console.error('Failed to load conversations:', err);
     } finally {
       setLoadingConvs(false);
+    }
+  }, []);
+
+  // Incremental Sync: pull ONLY conversations/messages changed since last sync (near-zero egress)
+  const syncIncrementalChanges = useCallback(async () => {
+    try {
+      const baseMs = new Date(lastConvSyncAtRef.current).getTime();
+      const sinceIso = new Date(
+        (Number.isFinite(baseMs) ? baseMs : Date.now()) - 5000
+      ).toISOString();
+      const nowIso = new Date().toISOString();
+
+      const { data: updatedConvs, error: convErr } = await supabase
+        .from('chat_conversations')
+        .select('*')
+        .or(`last_message_at.gt.${sinceIso},updated_at.gt.${sinceIso}`)
+        .order('last_message_at', { ascending: false });
+
+      if (!convErr && updatedConvs) {
+        lastConvSyncAtRef.current = nowIso;
+        if (updatedConvs.length > 0) {
+          setConversations((prev) => {
+            const byId = new Map(prev.map((c) => [c.id, c]));
+            for (const row of updatedConvs as ChatConversation[]) {
+              byId.set(row.id, row);
+            }
+            return Array.from(byId.values()).sort(
+              (a, b) => new Date(b.last_message_at || 0).getTime() - new Date(a.last_message_at || 0).getTime()
+            );
+          });
+          const activeId = currentConvIdRef.current;
+          if (activeId) {
+            const matched = (updatedConvs as ChatConversation[]).find((c) => c.id === activeId);
+            if (matched) setSelectedConv(matched);
+          }
+        }
+      }
+
+      const activeConvId = currentConvIdRef.current;
+      const latestMsgAt = latestMsgCreatedAtRef.current;
+      if (activeConvId && latestMsgAt) {
+        const { data: newerMsgs, error: msgErr } = await supabase
+          .from('chat_messages')
+          .select('*')
+          .eq('conversation_id', activeConvId)
+          .gt('created_at', latestMsgAt)
+          .order('created_at', { ascending: true })
+          .limit(50);
+
+        if (!msgErr && newerMsgs && newerMsgs.length > 0 && currentConvIdRef.current === activeConvId) {
+          setMessages((prev) => {
+            const existingIds = new Set(prev.map((m) => m.id));
+            const uniqueNew = (newerMsgs as ChatMessage[]).filter((m) => !existingIds.has(m.id));
+            return uniqueNew.length > 0 ? [...prev, ...uniqueNew] : prev;
+          });
+        }
+      }
+    } catch (err) {
+      console.error('Incremental chat sync failed:', err);
     }
   }, []);
 
@@ -697,8 +765,9 @@ export default function ChatInbox() {
     }
   }, [selectedConv?.id, fetchMessages]);
 
-  // 3. Setup Supabase Realtime for Conversations and Messages
+  // 3. Setup Supabase Realtime + Auto-Resync on Reconnect / Tab Focus / Every 30s
   useEffect(() => {
+    let hasSubscribedOnce = false;
     const channel = supabase
       .channel('realtime_omnichannel_chat')
       .on(
@@ -758,26 +827,58 @@ export default function ChatInbox() {
           }
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          if (hasSubscribedOnce) {
+            void syncIncrementalChanges();
+          }
+          hasSubscribedOnce = true;
+        }
+      });
+
+    const handleWakeSync = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastWakeSyncMsRef.current > 30000) {
+        lastWakeSyncMsRef.current = Date.now();
+        void syncIncrementalChanges();
+      }
+    };
+    const handleOnline = () => {
+      lastWakeSyncMsRef.current = Date.now();
+      void syncIncrementalChanges();
+    };
+    document.addEventListener('visibilitychange', handleWakeSync);
+    window.addEventListener('online', handleOnline);
 
     return () => {
+      document.removeEventListener('visibilitychange', handleWakeSync);
+      window.removeEventListener('online', handleOnline);
       supabase.removeChannel(channel);
     };
-  }, [soundEnabled, patchParams]);
+  }, [syncIncrementalChanges, playNotificationSound, patchParams]);
 
   const dispatchOutboundAndTrack = async (
     savedMsg: ChatMessage,
     conv: ChatConversation,
     opts: { content: string; messageType: 'text' | 'image' | 'file'; mediaUrl?: string }
   ) => {
+    const controller = new AbortController();
+    outboundAbortControllersRef.current.set(savedMsg.id, controller);
     try {
-      const apiRes: any = await api.post('/api/chat/send', {
-        conversation_id: conv.id,
-        message_id: savedMsg.id,
-        content: opts.content,
-        message_type: opts.messageType,
-        media_url: opts.mediaUrl || '',
-      });
+      const apiRes: any = await api.post(
+        '/api/chat/send',
+        {
+          conversation_id: conv.id,
+          message_id: savedMsg.id,
+          content: opts.content,
+          message_type: opts.messageType,
+          media_url: opts.mediaUrl || '',
+        },
+        {
+          timeout: 25000,
+          signal: controller.signal,
+        }
+      );
+      outboundAbortControllersRef.current.delete(savedMsg.id);
       const extId = apiRes?.data?.data?.external_message_id ?? apiRes?.data?.external_message_id ?? null;
       const nextMeta = {
         confirmed_at: new Date().toISOString(),
@@ -796,24 +897,36 @@ export default function ChatInbox() {
         )
       );
     } catch (sendErr: any) {
+      outboundAbortControllersRef.current.delete(savedMsg.id);
+      if (controller.signal.aborted || sendErr?.code === 'ERR_CANCELED' || sendErr?.name === 'CanceledError') {
+        return;
+      }
       const rawErr = sendErr?.response?.data?.error || sendErr?.message || 'Unknown error';
       let errText = rawErr;
       let is24hWindow = false;
       let isThreadControl = false;
+      let isUnavailable551 = false;
       const jsonIdx = typeof rawErr === 'string' ? rawErr.indexOf('{') : -1;
       if (jsonIdx !== -1) {
         try {
           const parsedErr = JSON.parse(rawErr.slice(jsonIdx));
           const apiMsg = parsedErr?.error?.message || parsedErr?.message;
           if (apiMsg) {
+            isUnavailable551 =
+              apiMsg.includes('(#551)') ||
+              apiMsg.includes('ไม่สามารถติดต่อบุคคลนี้ได้') ||
+              apiMsg.toLowerCase().includes("isn't available right now") ||
+              apiMsg.toLowerCase().includes('this person is unavailable');
             isThreadControl =
-              apiMsg.includes('ควบคุมเธรด') ||
-              apiMsg.includes('แอพอื่น') ||
-              apiMsg.includes('another app') ||
-              apiMsg.includes('controlling this thread') ||
-              apiMsg.includes('thread control');
+              !isUnavailable551 &&
+              (apiMsg.includes('ควบคุมเธรด') ||
+                apiMsg.includes('แอพอื่น') ||
+                apiMsg.includes('another app') ||
+                apiMsg.includes('controlling this thread') ||
+                apiMsg.includes('thread control'));
             is24hWindow =
               !isThreadControl &&
+              !isUnavailable551 &&
               (apiMsg.includes('นอกช่วงเวลาที่อนุญาต') ||
                 apiMsg.includes('outside the allowed window') ||
                 apiMsg.includes('24 hours') ||
@@ -845,17 +958,21 @@ export default function ChatInbox() {
       setSendErrorModal({
         title: is24hWindow
           ? 'เกินช่วงเวลา 24 ชม. ของ Meta'
-          : isThreadControl
-            ? 'แชทนี้ถูก Meta Business / AI ถือสิทธิ์อยู่'
-            : 'ส่งข้อความออกไปหาลูกค้าไม่สำเร็จ',
+          : isUnavailable551
+            ? 'ต้องทักครั้งแรกใน Meta Business ก่อน (#551)'
+            : isThreadControl
+              ? 'แชทนี้ถูก Meta Business / AI ถือสิทธิ์อยู่'
+              : 'ส่งข้อความออกไปหาลูกค้าไม่สำเร็จ',
         message: is24hWindow
           ? 'ลูกค้าไม่ได้ทักเข้ามาในเพจเกิน 24 ชั่วโมงแล้ว ตามกฎของ Facebook / Instagram ระบบภายนอกจะไม่สามารถส่งข้อความทักซ้ำได้จนกว่าลูกค้าจะทักมาใหม่'
-          : isThreadControl
-            ? 'แอพอื่นหรือ Meta Business AI กำลังควบคุมห้องแชทนี้อยู่ ระบบพยายามดึงสิทธิ์อัตโนมัติแล้วแต่ยังไม่ได้รับสิทธิ์ กรุณากดเปิด Meta Business แล้วตอบกลับลูกค้า 1 ครั้งเพื่อรับช่วงต่อครับ'
-            : 'ระบบบันทึกข้อความไว้ในประวัติแชทแล้ว แต่ปลายทางปฏิเสธการส่งข้อความ',
+          : isUnavailable551
+            ? 'ลูกค้าคนนี้มาจากคอมเมนต์ใต้โพสต์ (ยังไม่ได้ทักแชทเข้ามาโดยตรง) หรือปิดการรับข้อความ ตามกฎของ Facebook ต้องกดทักลูกค้าครั้งแรกผ่าน Meta Business Suite ก่อนครับ เมื่อลูกค้าตอบกลับแล้วจึงจะคุยใน HR Studio ได้ตามปกติ'
+            : isThreadControl
+              ? 'แอพอื่นหรือ Meta Business AI กำลังควบคุมห้องแชทนี้อยู่ ระบบพยายามดึงสิทธิ์อัตโนมัติแล้วแต่ยังไม่ได้รับสิทธิ์ กรุณากดเปิด Meta Business แล้วตอบกลับลูกค้า 1 ครั้งเพื่อรับช่วงต่อครับ'
+              : 'ระบบบันทึกข้อความไว้ในประวัติแชทแล้ว แต่ปลายทางปฏิเสธการส่งข้อความ',
         detail: errText,
-        is24hWindow: is24hWindow || isThreadControl,
-        retryMsg: is24hWindow ? undefined : failedMsg,
+        is24hWindow: is24hWindow || isThreadControl || isUnavailable551,
+        retryMsg: (is24hWindow || isUnavailable551) ? undefined : failedMsg,
       });
     }
   };
@@ -875,6 +992,38 @@ export default function ChatInbox() {
       messageType: (msg.message_type === 'image' || msg.message_type === 'file') ? msg.message_type : 'text',
       mediaUrl: msg.media_url || undefined,
     });
+  };
+
+  const handleCancelMessage = async (msg: ChatMessage) => {
+    const controller = outboundAbortControllersRef.current.get(msg.id);
+    if (controller) {
+      controller.abort();
+      outboundAbortControllersRef.current.delete(msg.id);
+    }
+
+    const remaining = messages.filter((m) => m.id !== msg.id);
+    setMessages(remaining);
+
+    if (!msg.id.startsWith('temp-')) {
+      await supabase
+        .from('chat_messages')
+        .delete()
+        .eq('id', msg.id)
+        .in('status', ['sending', 'failed']);
+    }
+
+    if (selectedConv && messages.length > 0 && messages[messages.length - 1]?.id === msg.id) {
+      const prevMsg = remaining[remaining.length - 1];
+      if (prevMsg) {
+        await supabase
+          .from('chat_conversations')
+          .update({
+            last_message: prevMsg.content || 'ข้อความ',
+            last_message_at: prevMsg.created_at,
+          })
+          .eq('id', selectedConv.id);
+      }
+    }
   };
 
   // 4. Send Message Handler
@@ -4192,13 +4341,52 @@ export default function ChatInbox() {
                           </span>
                           {isAgent && (
                             <>
-                              {msg.status === 'sending' && (
-                                <span style={{ color: '#9ca3af' }}>· กำลังส่ง...</span>
-                              )}
+                              {msg.status === 'sending' && (() => {
+                                const isStuck = Date.now() - new Date(msg.created_at).getTime() > 30000;
+                                return (
+                                  <span style={{ color: isStuck ? '#d97706' : '#9ca3af', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                                    {isStuck ? '· ค้างส่งนานเกินไป' : '· กำลังส่ง...'}
+                                    {isStuck && (
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleRetryMessage(msg)}
+                                        style={{
+                                          background: 'none',
+                                          border: 'none',
+                                          padding: 0,
+                                          color: '#2563eb',
+                                          textDecoration: 'underline',
+                                          cursor: 'pointer',
+                                          fontSize: '0.65rem',
+                                          fontWeight: 600,
+                                        }}
+                                      >
+                                        ลองส่งใหม่
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleCancelMessage(msg)}
+                                      style={{
+                                        background: 'none',
+                                        border: 'none',
+                                        padding: 0,
+                                        color: '#ef4444',
+                                        textDecoration: 'underline',
+                                        cursor: 'pointer',
+                                        fontSize: '0.65rem',
+                                        fontWeight: 600,
+                                      }}
+                                    >
+                                      ยกเลิกการส่ง
+                                    </button>
+                                  </span>
+                                );
+                              })()}
                               {msg.status === 'failed' && (
                                 <span
                                   title={msg.metadata?.send_error || 'ส่งไม่สำเร็จ'}
-                                  style={{ color: '#ef4444', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                                  style={{ color: '#ef4444', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                                 >
                                   · ส่งไม่สำเร็จ
                                   <button
@@ -4216,6 +4404,22 @@ export default function ChatInbox() {
                                     }}
                                   >
                                     ลองส่งใหม่
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCancelMessage(msg)}
+                                    style={{
+                                      background: 'none',
+                                      border: 'none',
+                                      padding: 0,
+                                      color: '#6b7280',
+                                      textDecoration: 'underline',
+                                      cursor: 'pointer',
+                                      fontSize: '0.65rem',
+                                      fontWeight: 600,
+                                    }}
+                                  >
+                                    ยกเลิกการส่ง
                                   </button>
                                 </span>
                               )}
@@ -4310,6 +4514,57 @@ export default function ChatInbox() {
               )}
               <div ref={messagesEndRef} />
             </div>
+
+            {/* Pre-send warning for Facebook comment-initiated conversations (#551) */}
+            {selectedConv?.platform === 'facebook' &&
+              messages.some((m) =>
+                typeof m.content === 'string' &&
+                (m.content.includes('Facebook สร้างแชทนี้ขึ้นเนื่องจาก') || m.content.includes('แสดงความคิดเห็นต่อโพสต์'))
+              ) &&
+              !messages.some(
+                (m) =>
+                  (m.sender_type === 'agent' || m.sender_type === 'bot') &&
+                  (m.status === 'sent' || m.status === 'delivered')
+              ) && (
+                <div
+                  style={{
+                    padding: '8px 16px',
+                    background: '#FFFBEB',
+                    borderTop: '1px solid #FDE68A',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '10px',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.78rem', color: '#92400E', fontWeight: 600 }}>
+                    <AlertCircle size={15} style={{ color: '#D97706', flexShrink: 0 }} />
+                    <span>ลูกค้าทักมาจากคอมเมนต์ใต้โพสต์ — กฎของ Facebook ต้องกดทักครั้งแรกใน Meta Business Suite ก่อนครับ</span>
+                  </div>
+                  <a
+                    href="https://business.facebook.com/latest/inbox/all"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '4px 10px',
+                      borderRadius: '8px',
+                      background: '#D97706',
+                      color: '#fff',
+                      fontSize: '0.74rem',
+                      fontWeight: 700,
+                      textDecoration: 'none',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <ExternalLink size={12} />
+                    <span>เปิด Meta Business</span>
+                  </a>
+                </div>
+              )}
 
             {/* Single Compact Bar: Quick Replies + Expanded Lead Stage & Customer Type Tags */}
             {(() => {
