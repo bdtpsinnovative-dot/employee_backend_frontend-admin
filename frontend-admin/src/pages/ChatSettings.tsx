@@ -163,6 +163,13 @@ export default function ChatSettings() {
   const [fetchingIg, setFetchingIg] = useState(false);
   const [formError, setFormError] = useState('');
 
+  // Meta Conversions API (CAPI) config per brand
+  const [metaCapiConfig, setMetaCapiConfig] = useState<
+    Record<string, { dataset_id: string; access_token?: string }>
+  >({});
+  const [capiSaving, setCapiSaving] = useState(false);
+  const [capiSavedMsg, setCapiSavedMsg] = useState('');
+
   // Fetch Channels
   const fetchChannels = useCallback(async () => {
     try {
@@ -183,7 +190,47 @@ export default function ChatSettings() {
 
   useEffect(() => {
     void fetchChannels();
+    void (async () => {
+      try {
+        const { data } = await supabase
+          .from('settings')
+          .select('value')
+          .eq('key', 'chat_meta_capi_config')
+          .maybeSingle();
+        if (data?.value) {
+          const parsed = typeof data.value === 'string' ? JSON.parse(data.value) : data.value;
+          if (parsed && typeof parsed === 'object') setMetaCapiConfig(parsed);
+        }
+      } catch (err) {
+        console.warn('Failed to load chat_meta_capi_config:', err);
+      }
+    })();
   }, [fetchChannels]);
+
+  const handleSaveMetaCapi = async () => {
+    setCapiSaving(true);
+    setCapiSavedMsg('');
+    try {
+      const cleaned: Record<string, { dataset_id: string; access_token?: string }> = {};
+      Object.entries(metaCapiConfig).forEach(([slug, cfg]) => {
+        const ds = (cfg?.dataset_id || '').trim();
+        const tk = (cfg?.access_token || '').trim();
+        if (ds || tk) {
+          cleaned[slug] = { dataset_id: ds, ...(tk ? { access_token: tk } : {}) };
+        }
+      });
+      const { error } = await supabase
+        .from('settings')
+        .upsert({ key: 'chat_meta_capi_config', value: JSON.stringify(cleaned) }, { onConflict: 'key' });
+      if (error) throw error;
+      setCapiSavedMsg('บันทึกสำเร็จ');
+      setTimeout(() => setCapiSavedMsg(''), 3000);
+    } catch (err: any) {
+      alert('บันทึกไม่สำเร็จ: ' + (err?.message || err));
+    } finally {
+      setCapiSaving(false);
+    }
+  };
 
   // Group channels by brand_slug (normalized) and include configured default brands
   const brandGroups: BrandGroup[] = React.useMemo(() => {
@@ -778,6 +825,72 @@ export default function ChatSettings() {
               </div>
             );
           })}
+
+          {/* Meta Conversions API (CAPI) per-brand configuration */}
+          <div className="mt-6 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Meta Conversions API (ส่งยอดปิดการขายเข้า Meta Ads อัตโนมัติ)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-zinc-400">
+                  ใส่ Dataset ID (Pixel ID) ของแต่ละแบรนด์ เมื่อทีมขายกด “ปิดเคส / ปิดการขาย” ระบบจะส่งยอด Purchase เข้า Ads Manager ให้อัตโนมัติ
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {capiSavedMsg && (
+                  <span className="text-xs font-bold text-emerald-600">{capiSavedMsg}</span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleSaveMetaCapi()}
+                  disabled={capiSaving}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {capiSaving ? 'กำลังบันทึก...' : 'บันทึก CAPI'}
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {brandGroups.map((group) => {
+                const cur = metaCapiConfig[group.brand_slug] || { dataset_id: '', access_token: '' };
+                return (
+                  <div
+                    key={group.brand_slug}
+                    className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/40 p-3 space-y-2"
+                  >
+                    <div className="text-xs font-bold text-slate-800 dark:text-zinc-200">
+                      {group.brand_name} ({group.brand_slug})
+                    </div>
+                    <input
+                      type="text"
+                      placeholder="Meta Dataset ID / Pixel ID (เช่น 123456789012345)"
+                      value={cur.dataset_id || ''}
+                      onChange={(e) =>
+                        setMetaCapiConfig((prev) => ({
+                          ...prev,
+                          [group.brand_slug]: { ...cur, dataset_id: e.target.value },
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs"
+                    />
+                    <input
+                      type="password"
+                      placeholder="CAPI Access Token (เว้นว่างได้หากใช้ Page Token เดิม)"
+                      value={cur.access_token || ''}
+                      onChange={(e) =>
+                        setMetaCapiConfig((prev) => ({
+                          ...prev,
+                          [group.brand_slug]: { ...cur, access_token: e.target.value },
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       ))}
 

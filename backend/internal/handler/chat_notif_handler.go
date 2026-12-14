@@ -104,3 +104,27 @@ func (h *ChatNotificationHandler) HandleSendOutbound(c *gin.Context) {
 		"data": res,
 	})
 }
+
+// HandleSendMetaPurchase POST /api/chat/meta-purchase
+// ส่งยอดปิดการขาย (Purchase) เข้า Meta Conversions API สำหรับวัดผลโฆษณา
+func (h *ChatNotificationHandler) HandleSendMetaPurchase(c *gin.Context) {
+	var input service.MetaPurchaseEventInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "Invalid JSON payload: " + err.Error()})
+		return
+	}
+
+	res, err := h.svc.SendMetaPurchaseEvent(c.Request.Context(), input)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{
+			"ok":    false,
+			"error": err.Error(),
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"ok":   true,
+		"data": res,
+	})
+}

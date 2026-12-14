@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
+import { api } from '../../services/adminApi';
 import { avatarUrl } from '../tasks/taskUtils';
 import { sortSalesFirst } from '../../services/chatRoutingService';
 import {
@@ -319,6 +320,22 @@ export default function ChatQAReviewModal({
         setDealPiNo('');
         setDealNote('');
         outcomePayload = res.outcome;
+
+        if (
+          amountVal &&
+          amountVal > 0 &&
+          (conversation.platform === 'facebook' || conversation.platform === 'instagram')
+        ) {
+          void api
+            .post('/api/chat/meta-purchase', {
+              conversation_id: conversation.id,
+              amount: amountVal,
+              order_id: res.orders?.[0]?.id || '',
+            })
+            .catch((capiErr) => {
+              console.warn('Meta CAPI purchase sync skipped/failed:', capiErr);
+            });
+        }
       } else {
         outcomePayload = await updateConversationDealOutcome({
           conversationId: conversation.id,
