@@ -34,7 +34,7 @@ const MOBILE_APPS: MobileApp[] = [
     name: 'HR Studio Mobile',
     icon: 'https://taskmanagementsystem.wallcraftthailand.com/app_icon_v2.svg',
     iosUrl: 'https://testflight.apple.com/join/8GkTH7K4',
-    androidUrl: 'https://drive.google.com/file/d/1axoJFIwn5fuVmphwnTkJXuQXZsxWI6MP/view',
+    androidUrl: 'https://drive.google.com/file/d/13efQJi5xyBGVYeHvBoEcHwC17jO1ltkB/view?usp=sharing',
   },
   {
     label: 'แอป 2',
