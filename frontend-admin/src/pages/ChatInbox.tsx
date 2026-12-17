@@ -166,6 +166,8 @@ export default function ChatInbox() {
   const [selectedConv, setSelectedConv] = useState<ChatConversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loadingConvs, setLoadingConvs] = useState(true);
+  const [hasMoreConvs, setHasMoreConvs] = useState(false);
+  const [loadingMoreConvs, setLoadingMoreConvs] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
@@ -331,7 +333,9 @@ export default function ChatInbox() {
   const [isEditingName, setIsEditingName] = useState(false);
   const [editNameValue, setEditNameValue] = useState('');
 
+  const CONV_PAGE_SIZE = 40;
   const MESSAGE_PAGE_SIZE = 40;
+  const convLoadedCountRef = useRef(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const currentConvIdRef = useRef<string | null>(null);
@@ -404,18 +408,24 @@ export default function ChatInbox() {
     }
   }, []);
 
-  // 1. Fetch Conversations
+  // 1. Fetch Initial Conversations (Paginated to reduce Supabase egress)
   const fetchConversations = useCallback(async () => {
     try {
       const { data, error } = await supabase
         .from('chat_conversations')
         .select('*')
-        .order('last_message_at', { ascending: false });
+        .order('last_message_at', { ascending: false })
+        .range(0, CONV_PAGE_SIZE);
 
       if (error) {
         console.error('Error fetching chat_conversations:', error);
       } else {
-        setConversations(data || []);
+        const rows = (data || []) as ChatConversation[];
+        const hasMore = rows.length > CONV_PAGE_SIZE;
+        const page = hasMore ? rows.slice(0, CONV_PAGE_SIZE) : rows;
+        convLoadedCountRef.current = page.length;
+        setHasMoreConvs(hasMore);
+        setConversations(page);
         lastConvSyncAtRef.current = new Date().toISOString();
       }
     } catch (err) {
@@ -424,6 +434,47 @@ export default function ChatInbox() {
       setLoadingConvs(false);
     }
   }, []);
+
+  // Load older conversations when scrolling down the left list
+  const loadMoreConversations = useCallback(async () => {
+    if (loadingMoreConvs || !hasMoreConvs || loadingConvs) return;
+    setLoadingMoreConvs(true);
+    try {
+      const from = convLoadedCountRef.current;
+      const { data, error } = await supabase
+        .from('chat_conversations')
+        .select('*')
+        .order('last_message_at', { ascending: false })
+        .range(from, from + CONV_PAGE_SIZE);
+
+      if (error) {
+        console.error('Error loading more conversations:', error);
+        return;
+      }
+
+      const rows = (data || []) as ChatConversation[];
+      const hasMore = rows.length > CONV_PAGE_SIZE;
+      const page = hasMore ? rows.slice(0, CONV_PAGE_SIZE) : rows;
+      convLoadedCountRef.current = from + page.length;
+      setHasMoreConvs(hasMore);
+
+      if (page.length > 0) {
+        setConversations((prev) => {
+          const byId = new Map(prev.map((c) => [c.id, c]));
+          for (const row of page) {
+            if (!byId.has(row.id)) byId.set(row.id, row);
+          }
+          return Array.from(byId.values()).sort(
+            (a, b) => new Date(b.last_message_at || 0).getTime() - new Date(a.last_message_at || 0).getTime()
+          );
+        });
+      }
+    } catch (err) {
+      console.error('Failed to load more conversations:', err);
+    } finally {
+      setLoadingMoreConvs(false);
+    }
+  }, [hasMoreConvs, loadingMoreConvs, loadingConvs]);
 
   // Incremental Sync: pull ONLY conversations/messages changed since last sync (near-zero egress)
   const syncIncrementalChanges = useCallback(async () => {
@@ -682,6 +733,46 @@ export default function ChatInbox() {
     void fetchChannels();
   }, [fetchConversations, fetchChannels]);
 
+  // Server-side search fallback for conversations outside the loaded page
+  useEffect(() => {
+    const q = search.trim();
+    if (q.length < 2) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const safeQ = q.replace(/[%(),]/g, ' ').trim();
+        if (!safeQ) return;
+        const { data, error } = await supabase
+          .from('chat_conversations')
+          .select('*')
+          .or(`customer_name.ilike.%${safeQ}%,last_message.ilike.%${safeQ}%,platform_user_id.ilike.%${safeQ}%`)
+          .order('last_message_at', { ascending: false })
+          .limit(40);
+        if (cancelled || error || !data || data.length === 0) return;
+        setConversations((prev) => {
+          const byId = new Map(prev.map((c) => [c.id, c]));
+          let changed = false;
+          for (const row of data as ChatConversation[]) {
+            if (!byId.has(row.id)) {
+              byId.set(row.id, row);
+              changed = true;
+            }
+          }
+          if (!changed) return prev;
+          return Array.from(byId.values()).sort(
+            (a, b) => new Date(b.last_message_at || 0).getTime() - new Date(a.last_message_at || 0).getTime()
+          );
+        });
+      } catch {
+        // ignore search errors
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [search]);
+
   // Support deep-linking directly into a conversation (?convId=...)
   useEffect(() => {
     const targetId = searchParams.get('convId');
@@ -692,16 +783,37 @@ export default function ChatInbox() {
       }
       return;
     }
-    if (deepLinkedConvRef.current === targetId || conversations.length === 0) return;
+    if (deepLinkedConvRef.current === targetId || loadingConvs) return;
     const matched = conversations.find((c) => c.id === targetId);
-    if (!matched) return;
+    if (!matched) {
+      let cancelled = false;
+      void supabase
+        .from('chat_conversations')
+        .select('*')
+        .eq('id', targetId)
+        .maybeSingle()
+        .then(({ data }) => {
+          if (cancelled || !data) return;
+          const conv = data as ChatConversation;
+          deepLinkedConvRef.current = targetId;
+          setConversations((prev) => (prev.some((c) => c.id === conv.id) ? prev : [conv, ...prev]));
+          if (conv.status === 'resolved' && !searchParams.get('status')) {
+            setStatusFilter('all');
+          }
+          setSelectedConv(conv);
+          void fetchMessages(conv.id);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
     deepLinkedConvRef.current = targetId;
     if (matched.status === 'resolved' && !searchParams.get('status')) {
       setStatusFilter('all');
     }
     setSelectedConv(matched);
     void fetchMessages(matched.id);
-  }, [conversations, searchParams, fetchMessages, setStatusFilter]);
+  }, [conversations, loadingConvs, searchParams, fetchMessages, setStatusFilter]);
 
   const handleCopyWebhook = (brandSlug: string) => {
     const url = `https://admin.wallcraftthailand.com/api/webhooks/line?brand=${brandSlug}`;
@@ -2642,7 +2754,20 @@ export default function ChatInbox() {
           </div>
 
           {/* List Items */}
-          <div style={{ flex: 1, overflowY: 'auto', minHeight: 0 }}>
+          <div
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              if (
+                el.scrollHeight - el.scrollTop - el.clientHeight < 180 &&
+                hasMoreConvs &&
+                !loadingMoreConvs &&
+                !loadingConvs
+              ) {
+                void loadMoreConversations();
+              }
+            }}
+            style={{ flex: 1, overflowY: 'auto', minHeight: 0 }}
+          >
             {loadingConvs ? (
               <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
                 กำลังโหลดการสนทนา...
@@ -3082,6 +3207,28 @@ export default function ChatInbox() {
                   </div>
                 );
               })
+            )}
+            {!loadingConvs && hasMoreConvs && (
+              <div style={{ padding: '10px 12px', display: 'flex', justifyContent: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => void loadMoreConversations()}
+                  disabled={loadingMoreConvs}
+                  style={{
+                    width: '100%',
+                    padding: '7px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--border)',
+                    background: 'var(--surface)',
+                    color: 'var(--text-secondary)',
+                    fontSize: '0.76rem',
+                    fontWeight: 600,
+                    cursor: loadingMoreConvs ? 'wait' : 'pointer',
+                  }}
+                >
+                  {loadingMoreConvs ? 'กำลังโหลดแชทเพิ่มเติม...' : '↓ โหลดแชทเก่าเพิ่มเติม'}
+                </button>
+              </div>
             )}
           </div>
         </div>
