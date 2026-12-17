@@ -14,7 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
-import { api } from '../../services/adminApi';
+import api from '../../api';
 import { avatarUrl } from '../tasks/taskUtils';
 import { sortSalesFirst } from '../../services/chatRoutingService';
 import {
@@ -332,7 +332,7 @@ export default function ChatQAReviewModal({
               amount: amountVal,
               order_id: res.orders?.[0]?.id || '',
             })
-            .catch((capiErr) => {
+            .catch((capiErr: unknown) => {
               console.warn('Meta CAPI purchase sync skipped/failed:', capiErr);
             });
         }
