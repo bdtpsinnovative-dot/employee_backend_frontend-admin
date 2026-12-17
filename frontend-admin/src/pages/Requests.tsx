@@ -18,7 +18,12 @@ interface RequestRow {
   medicalCertUrl?: string;
 }
 
-export default function Requests() {
+interface RequestsProps {
+  embedded?: boolean;
+  onCountChange?: (count: number) => void;
+}
+
+export default function Requests({ embedded = false, onCountChange }: RequestsProps = {}) {
   const [rows, setRows] = useState<RequestRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
@@ -70,6 +75,7 @@ export default function Requests() {
       // เรียงตามวันที่ขอ (ใหม่สุดก่อน)
       combined.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
       setRows(combined);
+      onCountChange?.(combined.length);
     } catch (err) {
       console.error('โหลดคำขอล้มเหลว:', err);
     }
@@ -104,11 +110,11 @@ export default function Requests() {
     }
   }
 
-  return (
-    <div id="requests-admin" className="page-section active">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+  const content = (
+    <>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '10px' }}>
         <div>
-          <h2 style={{ marginBottom: '5px' }}>จัดการคำขอรอดำเนินการ (Inbox)</h2>
+          {!embedded && <h2 style={{ marginBottom: '5px' }}>จัดการคำขอรอดำเนินการ (Inbox)</h2>}
           <span style={{ fontSize: '13px', color: 'var(--text-gray)' }}>
             คำขอลา และขอออกหน้างานจากแอปพนักงาน
             {rows.length > 0 && (
@@ -198,6 +204,16 @@ export default function Requests() {
           </tbody>
         </table>
       </div>
+    </>
+  );
+
+  if (embedded) {
+    return content;
+  }
+
+  return (
+    <div id="requests-admin" className="page-section active">
+      {content}
     </div>
   );
 }

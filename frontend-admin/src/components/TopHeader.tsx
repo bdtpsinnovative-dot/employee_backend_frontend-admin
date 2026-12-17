@@ -6,6 +6,7 @@ import {
   HelpCircle,
   Sun,
   Moon,
+  Smartphone,
 } from 'lucide-react';
 import type { User } from '../types';
 import { type AppNotification, fetchUsers, markNotificationRead, markAllNotificationsRead } from '../services/adminApi';
@@ -287,6 +288,19 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             </div>
           )}
         </div>
+
+        {/* 📱 Admin: App Release Management */}
+        {currentUser?.role === 'admin' && (
+          <button
+            type="button"
+            onClick={() => navigate('/app-release')}
+            className="top-header-icon-btn p-2 transition-colors cursor-pointer"
+            title="จัดการเวอร์ชันแอป (Admin)"
+            aria-label="จัดการเวอร์ชันแอป"
+          >
+            <Smartphone className="w-4.5 h-4.5" />
+          </button>
+        )}
 
         {/* 🌓 Quick Theme Switch */}
         <button

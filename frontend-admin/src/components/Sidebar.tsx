@@ -2,19 +2,15 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useEffect, useState } from 'react';
 import {
   LayoutDashboard,
-  CheckSquare,
   MessageSquareText,
   MessagesSquare,
   Users,
   Building2,
   Calendar,
-  CalendarDays,
   CalendarCheck,
   Truck,
   Kanban,
   LogOut,
-  Settings,
-  Smartphone,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { fetchPendingRequests } from '../services/adminApi';
@@ -216,13 +212,6 @@ export default function Sidebar({ isOpen, onClose, currentUser, tasksSearch = ''
       adminOnly: false,
     },
     {
-      to: '/requests',
-      icon: CheckSquare,
-      label: 'อนุมัติคำขอ',
-      adminOnly: true,
-      badge: pendingCount,
-    },
-    {
       to: '/inquiries',
       icon: MessageSquareText,
       label: 'ลูกค้าติดต่อเว็บ',
@@ -237,16 +226,11 @@ export default function Sidebar({ isOpen, onClose, currentUser, tasksSearch = ''
       badge: unreadChatCount,
     },
     {
-      to: '/chat-settings',
-      icon: Settings,
-      label: 'ตั้งค่าช่องทางแชท (Admin)',
-      adminOnly: true,
-    },
-    {
       to: `/tasks${tasksSearch}`,
       icon: Kanban,
       label: 'จัดการงาน',
       adminOnly: false,
+      dividerBefore: true,
     },
 		{
 		  to: '/sales-tasks',
@@ -261,12 +245,6 @@ export default function Sidebar({ isOpen, onClose, currentUser, tasksSearch = ''
       adminOnly: false,
     },
     {
-      to: '/holidays',
-      icon: CalendarDays,
-      label: 'ปฏิทินวันหยุด',
-      adminOnly: false,
-    },
-    {
       to: '/shipping',
       icon: Truck,
       label: 'แผนขนส่ง',
@@ -277,25 +255,15 @@ export default function Sidebar({ isOpen, onClose, currentUser, tasksSearch = ''
       icon: CalendarCheck,
       label: 'บันทึก & ประวัติเวลา',
       adminOnly: false,
+      badge: isAdmin ? pendingCount : 0,
     },
     {
       to: '/employees',
-      icon: Users,
-      label: 'ฐานข้อมูลพนักงาน',
-      adminOnly: true,
-    },
-    {
-      to: '/teams',
       icon: Building2,
-      label: 'จัดการทีมและแบรนด์',
+      label: 'องค์กร & พนักงาน',
       adminOnly: true,
-      isActiveOverride: isOrganizationSettings,
-    },
-    {
-      to: '/app-release',
-      icon: Smartphone,
-      label: 'จัดการเวอร์ชันแอป (Admin)',
-      adminOnly: true,
+      dividerBefore: true,
+      isActiveOverride: isOrganizationSettings || location.pathname.startsWith('/employees'),
     },
   ];
 
@@ -369,11 +337,20 @@ export default function Sidebar({ isOpen, onClose, currentUser, tasksSearch = ''
       <nav className="flex-1 flex flex-col gap-1.5 w-full px-3 overflow-y-auto overflow-x-hidden no-scrollbar">
         {navItems
           .filter((item: any) => (item.visible !== undefined ? item.visible : (!item.adminOnly || isAdmin)))
-          .map((item) => {
+          .map((item: any) => {
             const Icon = item.icon;
             return (
+              <div key={item.to} className="w-full shrink-0">
+                {item.dividerBefore && (
+                  <div className="py-1.5">
+                    <div
+                      className={`h-[1px] bg-slate-200/80 dark:bg-zinc-800 transition-all duration-200 ${
+                        isHovered ? 'w-full' : 'w-6 mx-auto'
+                      }`}
+                    />
+                  </div>
+                )}
               <NavLink
-                key={item.to}
                 to={item.to}
                 onClick={handleNavClick}
                 className={({ isActive }) => {
@@ -427,6 +404,7 @@ export default function Sidebar({ isOpen, onClose, currentUser, tasksSearch = ''
                   );
                 }}
               </NavLink>
+              </div>
             );
           })}
       </nav>

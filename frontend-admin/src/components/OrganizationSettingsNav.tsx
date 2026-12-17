@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react';
-import { ArrowLeft, Network, UsersRound } from 'lucide-react';
+import { ArrowLeft, Network, Users, UsersRound } from 'lucide-react';
 import { NavLink, useNavigate } from 'react-router-dom';
 
 type OrganizationSettingsNavProps = {
-  activeTab: 'teams' | 'brands';
+  activeTab: 'employees' | 'teams' | 'brands';
   action?: ReactNode;
 };
 
@@ -32,6 +32,15 @@ export default function OrganizationSettingsNav({ activeTab, action }: Organizat
       </div>
 
       <nav className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-2xs" aria-label="เมนูตั้งค่าทีมและแบรนด์">
+        <NavLink
+          to="/employees"
+          role="tab"
+          aria-selected={activeTab === 'employees'}
+          className={({ isActive }) => `inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-extrabold transition md:flex-none ${isActive ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-500 hover:bg-blue-50 hover:text-blue-700'}`}
+        >
+          <Users className="h-4 w-4" />
+          ฐานข้อมูลพนักงาน
+        </NavLink>
         <NavLink
           to="/teams"
           role="tab"

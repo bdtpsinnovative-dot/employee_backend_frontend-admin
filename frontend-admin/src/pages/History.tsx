@@ -1,15 +1,17 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { useOutletContext } from 'react-router-dom';
-import { Download, FileText, BarChart, Search, CheckCircle, MapPin, UserCheck } from 'lucide-react';
+import { useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
+import { Download, FileText, BarChart, Search, CheckCircle, MapPin, UserCheck, CalendarDays, CheckSquare } from 'lucide-react';
 import {
   fetchAttendanceHistory,
   fetchHolidays,
   fetchMonthlyHistory,
   fetchMyLeaves,
   fetchMyOffsite,
+  fetchPendingRequests,
   fetchUsers,
   manualAttendance,
 } from '../services/adminApi';
+import Requests from './Requests';
 import type { Attendance, HistoryRecord, Holiday, LeaveRequest, OffsiteRequest, User } from '../types';
 import MonthPicker from '../components/MonthPicker';
 import { avatarUrl } from '../components/tasks/taskUtils';
@@ -126,6 +128,7 @@ function mapEmployeeHistory(
 }
 
 export default function History() {
+  const navigate = useNavigate();
   const { currentUser, currentUserLoaded } = useOutletContext<{
     currentUser: User | null;
     currentUserLoaded: boolean;
@@ -143,7 +146,9 @@ export default function History() {
     String(new Date().getDate()).padStart(2, '0')
   );
   const [page, setPage] = useState(1);
-  const [activeTab, setActiveTab] = useState<'log' | 'summary'>('log');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState<'log' | 'summary' | 'requests'>('log');
+  const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
   const [activePhotoUrl, setActivePhotoUrl] = useState<string | null>(null);
   const [manualModalOpen, setManualModalOpen] = useState(false);
   const [manualUser, setManualUser] = useState<User | null>(null);
@@ -530,11 +535,41 @@ export default function History() {
     cursor: 'pointer'
   };
 
+  useEffect(() => {
+    if (currentUser?.role !== 'admin') return;
+    if (searchParams.get('tab') === 'requests') {
+      setActiveTab('requests');
+    }
+    fetchPendingRequests()
+      .then((pending) => {
+        const count = (pending.leaves?.length ?? 0) + (pending.offsite?.length ?? 0);
+        setPendingRequestsCount(count);
+      })
+      .catch(() => {});
+  }, [currentUser?.role, searchParams]);
+
+  const handleTabChange = (tab: 'log' | 'summary' | 'requests') => {
+    setActiveTab(tab);
+    setPage(1);
+    if (tab === 'requests') {
+      setSearchParams({ tab: 'requests' }, { replace: true });
+    } else if (searchParams.get('tab')) {
+      setSearchParams({}, { replace: true });
+    }
+  };
+
   return (
     <div id="history" className="page-section active">
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '20px', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
         <h2>รายงานการเข้างาน</h2>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() => navigate('/holidays')}
+            style={{ backgroundColor: 'transparent', color: 'var(--text-color)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '9px 14px', display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 600, fontSize: '13px' }}
+          >
+            <CalendarDays size={17} /> ปฏิทินวันหยุด
+          </button>
           {currentUser?.role === 'admin' && (
             <button
               type="button"
@@ -559,22 +594,51 @@ export default function History() {
         </div>
       </div>
 
-      <div style={{ display: 'flex', gap: '15px', marginBottom: '20px' }}>
+      <div style={{ display: 'flex', gap: '15px', marginBottom: '20px', flexWrap: 'wrap' }}>
         <button
           className={activeTab === 'log' ? 'btn-primary' : ''}
           style={{ ...(activeTab === 'log' ? {} : inactiveTabStyle), display: 'flex', alignItems: 'center', gap: '8px' }}
-          onClick={() => { setActiveTab('log'); setPage(1); }}
+          onClick={() => handleTabChange('log')}
         >
           <FileText size={18} /> รายละเอียดรายวัน
         </button>
         <button
           className={activeTab === 'summary' ? 'btn-primary' : ''}
           style={{ ...(activeTab === 'summary' ? {} : inactiveTabStyle), display: 'flex', alignItems: 'center', gap: '8px' }}
-          onClick={() => { setActiveTab('summary'); setPage(1); }}
+          onClick={() => handleTabChange('summary')}
         >
           <BarChart size={18} /> สรุปประจำเดือน
         </button>
+        {currentUser?.role === 'admin' && (
+          <button
+            className={activeTab === 'requests' ? 'btn-primary' : ''}
+            style={{ ...(activeTab === 'requests' ? {} : inactiveTabStyle), display: 'flex', alignItems: 'center', gap: '8px' }}
+            onClick={() => handleTabChange('requests')}
+          >
+            <CheckSquare size={18} /> อนุมัติคำขอ
+            {pendingRequestsCount > 0 && (
+              <span
+                style={{
+                  backgroundColor: '#EF4444',
+                  color: '#FFFFFF',
+                  borderRadius: '999px',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  padding: '1px 7px',
+                  lineHeight: '16px',
+                }}
+              >
+                {pendingRequestsCount}
+              </span>
+            )}
+          </button>
+        )}
       </div>
+
+      {activeTab === 'requests' && currentUser?.role === 'admin' ? (
+        <Requests embedded onCountChange={setPendingRequestsCount} />
+      ) : (
+        <>
 
       <div className="history-filters glass-panel" style={{ display: 'flex', gap: '10px', marginBottom: '20px', flexWrap: 'wrap', padding: '15px', borderRadius: '12px', alignItems: 'center', position: 'relative', zIndex: 10 }}>
         <div style={{ position: 'relative' }}>
@@ -987,6 +1051,8 @@ export default function History() {
           </button>
         </div>
       </div>
+        </>
+      )}
 
       {activePhotoUrl && (
         <div style={{
@@ -1074,7 +1140,14 @@ export default function History() {
             onClick={(e) => e.stopPropagation()}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() => navigate('/holidays')}
+            style={{ backgroundColor: 'transparent', color: 'var(--text-color)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '9px 14px', display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 600, fontSize: '13px' }}
+          >
+            <CalendarDays size={17} /> ปฏิทินวันหยุด
+          </button>
                 <div style={{ width: '38px', height: '38px', borderRadius: '10px', backgroundColor: '#EEF2FF', color: '#4F46E5', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                   <UserCheck size={20} />
                 </div>

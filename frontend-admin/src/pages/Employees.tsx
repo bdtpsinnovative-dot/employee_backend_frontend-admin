@@ -1,10 +1,12 @@
 import { useState, useEffect, useMemo } from 'react';
-import { BriefcaseBusiness, Plus, UsersRound, X } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { BriefcaseBusiness, Network, Plus, UsersRound, X } from 'lucide-react';
 import { createPosition, createTeam, fetchPositions, fetchTeams, fetchUsers, approveUser, disableUser, updateUser, fetchMe } from '../services/adminApi';
 import type { Position, Team, User } from '../types';
 import { avatarUrl } from '../components/tasks/taskUtils';
 
 export default function Employees() {
+  const navigate = useNavigate();
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
@@ -312,6 +314,24 @@ export default function Employees() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '15px' }}>
         <div className="employees-title-group">
           <h2>ฐานข้อมูลพนักงาน</h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <button
+              type="button"
+              onClick={() => navigate('/teams')}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '7px 12px', borderRadius: '10px', fontSize: '12px', fontWeight: 700, border: '1px solid var(--border-color)', background: 'var(--card-bg)', color: 'var(--text-color)', cursor: 'pointer' }}
+              title="จัดการทีมและตำแหน่ง"
+            >
+              <UsersRound size={14} /> ทีม & ตำแหน่ง
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/brand-responsibilities')}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '7px 12px', borderRadius: '10px', fontSize: '12px', fontWeight: 700, border: '1px solid var(--border-color)', background: 'var(--card-bg)', color: 'var(--text-color)', cursor: 'pointer' }}
+              title="จัดการแบรนด์และผู้รับผิดชอบ"
+            >
+              <Network size={14} /> แบรนด์
+            </button>
+          </div>
           <div className="employee-approval-anchor">
             <button
               type="button"
