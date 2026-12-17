@@ -345,9 +345,24 @@ export default function ChatInbox() {
   const lastWakeSyncMsRef = useRef<number>(0);
   const latestMsgCreatedAtRef = useRef<string | null>(null);
   const outboundAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const messageCacheRef = useRef<Map<string, { messages: ChatMessage[]; hasMore: boolean }>>(new Map());
+  const conversationsRef = useRef<ChatConversation[]>([]);
 
   currentConvIdRef.current = selectedConv?.id || null;
   latestMsgCreatedAtRef.current = messages.length > 0 ? messages[messages.length - 1].created_at : null;
+  conversationsRef.current = conversations;
+
+  useEffect(() => {
+    const activeId = currentConvIdRef.current;
+    if (!activeId || loadingMessages) return;
+    const cache = messageCacheRef.current;
+    cache.delete(activeId);
+    cache.set(activeId, { messages, hasMore: hasMoreMessages });
+    if (cache.size > 30) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey) cache.delete(oldestKey);
+    }
+  }, [messages, hasMoreMessages, loadingMessages]);
 
   // Auto scroll to bottom of messages
   const scrollToBottom = useCallback((smooth = false) => {
@@ -535,10 +550,56 @@ export default function ChatInbox() {
     }
   }, []);
 
-  // 2. Fetch Latest Messages for Selected Conversation (Paginated)
+  // 2. Fetch Latest Messages for Selected Conversation (Paginated + In-Memory Cache)
   const fetchMessages = useCallback(async (convId: string) => {
     shouldScrollToBottomRef.current = true;
     prevScrollHeightRef.current = null;
+
+    const cached = messageCacheRef.current.get(convId);
+    if (cached && cached.messages.length > 0) {
+      // Instant render from cache (0ms, 0 egress) then pull only newer messages if any
+      setMessages(cached.messages);
+      setHasMoreMessages(cached.hasMore);
+      setLoadingMessages(false);
+
+      const latestAt = cached.messages[cached.messages.length - 1]?.created_at;
+      if (latestAt) {
+        try {
+          const { data: newerData, error: newerErr } = await supabase
+            .from('chat_messages')
+            .select('*')
+            .eq('conversation_id', convId)
+            .gt('created_at', latestAt)
+            .order('created_at', { ascending: true })
+            .limit(MESSAGE_PAGE_SIZE);
+
+          if (!newerErr && newerData && newerData.length > 0 && currentConvIdRef.current === convId) {
+            setMessages((prev) => {
+              const existingIds = new Set(prev.map((m) => m.id));
+              const uniqueNew = (newerData as ChatMessage[]).filter((m) => !existingIds.has(m.id));
+              return uniqueNew.length > 0 ? [...prev, ...uniqueNew] : prev;
+            });
+          }
+        } catch {
+          // ignore background delta fetch errors
+        }
+      }
+
+      // Only write unread_count=0 if actually > 0 (avoids noisy Realtime broadcasts)
+      const curConv = conversationsRef.current.find((c) => c.id === convId);
+      if (!curConv || (curConv.unread_count || 0) > 0) {
+        void supabase
+          .from('chat_conversations')
+          .update({ unread_count: 0 })
+          .eq('id', convId)
+          .gt('unread_count', 0);
+        setConversations((prev) =>
+          prev.map((c) => (c.id === convId ? { ...c, unread_count: 0 } : c))
+        );
+      }
+      return;
+    }
+
     setHasMoreMessages(false);
     setLoadingMessages(true);
     try {
@@ -552,22 +613,27 @@ export default function ChatInbox() {
       if (error) {
         console.error('Error fetching messages:', error);
       } else {
-        const rows = data || [];
+        const rows = (data || []) as ChatMessage[];
         const hasMore = rows.length > MESSAGE_PAGE_SIZE;
-        const page = hasMore ? rows.slice(0, MESSAGE_PAGE_SIZE) : rows;
+        const page = (hasMore ? rows.slice(0, MESSAGE_PAGE_SIZE) : rows).reverse();
         setHasMoreMessages(hasMore);
-        setMessages([...page].reverse());
+        setMessages(page);
+        messageCacheRef.current.set(convId, { messages: page, hasMore });
       }
 
-      // Mark unread as read in this conversation
-      await supabase
-        .from('chat_conversations')
-        .update({ unread_count: 0 })
-        .eq('id', convId);
+      // Only mark unread as read if actually > 0 (prevents needless Realtime broadcast to all staff)
+      const curConv = conversationsRef.current.find((c) => c.id === convId);
+      if (!curConv || (curConv.unread_count || 0) > 0) {
+        await supabase
+          .from('chat_conversations')
+          .update({ unread_count: 0 })
+          .eq('id', convId)
+          .gt('unread_count', 0);
 
-      setConversations((prev) =>
-        prev.map((c) => (c.id === convId ? { ...c, unread_count: 0 } : c))
-      );
+        setConversations((prev) =>
+          prev.map((c) => (c.id === convId ? { ...c, unread_count: 0 } : c))
+        );
+      }
     } catch (err) {
       console.error('Failed to load messages:', err);
     } finally {
@@ -916,6 +982,13 @@ export default function ChatInbox() {
         { event: 'INSERT', schema: 'public', table: 'chat_messages' },
         (payload) => {
           const newMsg = payload.new as ChatMessage;
+          const cachedRoom = messageCacheRef.current.get(newMsg.conversation_id);
+          if (cachedRoom && !cachedRoom.messages.some((m) => m.id === newMsg.id)) {
+            messageCacheRef.current.set(newMsg.conversation_id, {
+              ...cachedRoom,
+              messages: [...cachedRoom.messages, newMsg],
+            });
+          }
           if (newMsg.conversation_id === currentConvIdRef.current) {
             setMessages((prev) => {
               if (prev.some((m) => m.id === newMsg.id)) return prev;
@@ -932,6 +1005,13 @@ export default function ChatInbox() {
         { event: 'UPDATE', schema: 'public', table: 'chat_messages' },
         (payload) => {
           const updatedMsg = payload.new as ChatMessage;
+          const cachedRoom = messageCacheRef.current.get(updatedMsg.conversation_id);
+          if (cachedRoom) {
+            messageCacheRef.current.set(updatedMsg.conversation_id, {
+              ...cachedRoom,
+              messages: cachedRoom.messages.map((m) => (m.id === updatedMsg.id ? { ...m, ...updatedMsg } : m)),
+            });
+          }
           if (updatedMsg.conversation_id === currentConvIdRef.current) {
             setMessages((prev) =>
               prev.map((m) => (m.id === updatedMsg.id ? { ...m, ...updatedMsg } : m))

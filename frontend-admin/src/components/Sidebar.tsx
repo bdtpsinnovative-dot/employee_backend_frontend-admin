@@ -109,18 +109,37 @@ export default function Sidebar({ isOpen, onClose, currentUser, tasksSearch = ''
 
     void loadUnreadChatCount();
 
+    let debounceTimer: number | null = null;
+    const scheduleReload = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void loadUnreadChatCount();
+      }, 3500);
+    };
+
     const chatChannel = supabase
       .channel('sidebar_chat_inbox_badge')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'chat_conversations' },
-        () => {
-          void loadUnreadChatCount();
+        (payload: any) => {
+          if (
+            payload?.eventType === 'UPDATE' &&
+            payload?.new?.unread_count !== undefined &&
+            payload?.old?.unread_count !== undefined &&
+            payload.new.unread_count === payload.old.unread_count
+          ) {
+            return;
+          }
+          scheduleReload();
         }
       )
       .subscribe();
 
     return () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
       supabase.removeChannel(chatChannel);
     };
   }, [canAccessChatInbox]);

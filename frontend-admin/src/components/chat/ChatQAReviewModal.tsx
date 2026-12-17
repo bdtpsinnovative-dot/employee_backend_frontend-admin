@@ -160,11 +160,11 @@ export default function ChatQAReviewModal({
         } else {
           const { data: msgRows } = await supabase
             .from('chat_messages')
-            .select('*')
+            .select('id, conversation_id, sender_type, sender_id, sender_name, sender_avatar, message_type, content, media_url, status, created_at, metadata')
             .eq('conversation_id', conversation.id)
-            .order('created_at', { ascending: true })
-            .limit(300);
-          if (!cancelled) setMessages((msgRows || []) as ChatMessage[]);
+            .order('created_at', { ascending: false })
+            .limit(80);
+          if (!cancelled) setMessages(((msgRows || []) as ChatMessage[]).reverse());
         }
 
         // 2. Load existing QA reviews + historical deal orders in parallel
