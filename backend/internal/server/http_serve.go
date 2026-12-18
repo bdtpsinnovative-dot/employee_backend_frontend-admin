@@ -170,6 +170,14 @@ func New(cfg *config.Config) (*Server, error) {
 		uploadH = handler.NewUploadHandler(storageSvc)
 	}
 
+	var dailyBackupSvc *service.DailyBackupService
+	if backupR2Storage, err := service.NewBackupR2StorageService(); err == nil {
+		dailyBackupSvc = service.NewDailyBackupService(db, backupR2Storage)
+	} else {
+		fmt.Printf("Warning: Could not initialize DailyBackup R2 storage: %v\n", err)
+	}
+	dailyBackupH := handler.NewDailyBackupHandler(dailyBackupSvc)
+
 	// POS & Dispatch
 	posRepo := repository.NewPosRepo(db)
 	posSvc := service.NewPosService(posRepo)
@@ -188,7 +196,7 @@ func New(cfg *config.Config) (*Server, error) {
 		AllowCredentials: true,
 	}))
 
-	registerRoutes(router, cfg, userSvc, authH, userH, attendanceH, leaveH, offsiteH, holidayH, shippingScheduleH, adminH, uploadH, taskH, brandCategoryH, taskEventH, notifH, settingH, piRecordH, reminderH, backupH, posH, chatNotifH, maintenanceGate)
+	registerRoutes(router, cfg, userSvc, authH, userH, attendanceH, leaveH, offsiteH, holidayH, shippingScheduleH, adminH, uploadH, taskH, brandCategoryH, taskEventH, notifH, settingH, piRecordH, reminderH, backupH, dailyBackupH, posH, chatNotifH, maintenanceGate)
 
 	return &Server{router: router, cfg: cfg}, nil
 }
@@ -223,6 +231,7 @@ func registerRoutes(
 	piRecordH *handler.PIRecordHandler,
 	reminderH *handler.AttendanceReminderHandler,
 	backupH *handler.BackupHandler,
+	dailyBackupH *handler.DailyBackupHandler,
 	posH *handler.PosHandler,
 	chatNotifH *handler.ChatNotificationHandler,
 	maintenanceGate *middleware.MaintenanceGate,
@@ -245,6 +254,10 @@ func registerRoutes(
 	r.POST("/api/v1/cron/checkin-reminders", reminderH.TriggerReminders)
 	r.GET("/cron/checkin-reminders", reminderH.TriggerReminders)
 	r.POST("/cron/checkin-reminders", reminderH.TriggerReminders)
+
+	// ─── ระบบสำรองข้อมูลรายวันแบบบีบอัดลง Private R2 (เก็บ 7 วัน) ───
+	r.GET("/api/v1/cron/daily-backup", dailyBackupH.TriggerDailyBackup)
+	r.POST("/api/v1/cron/daily-backup", dailyBackupH.TriggerDailyBackup)
 
 	// สร้าง KeyManager เพื่อดึงและแคช Public Keys จาก Supabase JWKS (สำหรับยืนยัน ES256 tokens)
 	keyManager := middleware.NewKeyManager(cfg.SupabaseURL, cfg.SupabaseAnonKey)

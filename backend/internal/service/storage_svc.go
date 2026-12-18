@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -16,10 +17,11 @@ import (
 )
 
 type StorageObject struct {
-	Key         string
-	Size        int64
-	ETag        string
-	ContentType string
+	Key          string
+	Size         int64
+	ETag         string
+	ContentType  string
+	LastModified time.Time
 }
 
 type StorageService struct {
@@ -49,11 +51,36 @@ func (s *StorageService) IsLocal() bool {
 }
 
 func NewStorageService() (*StorageService, error) {
-	accountID := os.Getenv("R2_ACCOUNT_ID")
-	accessKey := os.Getenv("R2_ACCESS_KEY_ID")
-	secretKey := os.Getenv("R2_SECRET_ACCESS_KEY")
-	bucketName := os.Getenv("R2_BUCKET_NAME")
+	return newR2StorageService(
+		os.Getenv("R2_ACCOUNT_ID"),
+		os.Getenv("R2_ACCESS_KEY_ID"),
+		os.Getenv("R2_SECRET_ACCESS_KEY"),
+		os.Getenv("R2_BUCKET_NAME"),
+	)
+}
 
+// NewBackupR2StorageService creates an R2 client targeting the private backup bucket.
+func NewBackupR2StorageService() (*StorageService, error) {
+	accountID := firstNonEmptyEnv("R2_BACKUP_ACCOUNT_ID", "R2_ACCOUNT_ID")
+	accessKey := firstNonEmptyEnv("R2_BACKUP_ACCESS_KEY_ID", "R2_ACCESS_KEY_ID")
+	secretKey := firstNonEmptyEnv("R2_BACKUP_SECRET_ACCESS_KEY", "R2_SECRET_ACCESS_KEY")
+	bucketName := strings.TrimSpace(os.Getenv("R2_BACKUP_BUCKET_NAME"))
+	if bucketName == "" {
+		bucketName = "db-backups-private"
+	}
+	return newR2StorageService(accountID, accessKey, secretKey, bucketName)
+}
+
+func firstNonEmptyEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func newR2StorageService(accountID, accessKey, secretKey, bucketName string) (*StorageService, error) {
 	if accountID == "" || accessKey == "" || secretKey == "" || bucketName == "" {
 		return nil, fmt.Errorf("R2 credentials not fully set in environment")
 	}
@@ -166,6 +193,9 @@ func (s *StorageService) ListObjects(ctx context.Context, prefix string) ([]Stor
 			}
 			if object.ETag != nil {
 				storageObject.ETag = aws.ToString(object.ETag)
+			}
+			if object.LastModified != nil {
+				storageObject.LastModified = *object.LastModified
 			}
 			objects = append(objects, storageObject)
 		}
