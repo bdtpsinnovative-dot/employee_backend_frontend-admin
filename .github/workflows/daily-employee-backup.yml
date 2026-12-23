@@ -1,0 +1,41 @@
+name: Daily Employee Backup (Render -> R2)
+
+on:
+  schedule:
+    # 19:10 UTC = 02:10 ICT (Asia/Bangkok) every day
+    - cron: '10 19 * * *'
+  workflow_dispatch:
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Wake up Render service
+        run: |
+          URL="https://employee-backend-4qte.onrender.com/ping"
+          for i in $(seq 1 12); do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 "$URL" || echo "000")
+            echo "Attempt $i: $URL -> HTTP $STATUS"
+            if [ "$STATUS" = "200" ]; then
+              echo "Render is awake!"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Render did not wake up in time."
+          exit 1
+
+      - name: Trigger daily compressed backup to private R2
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "Error: CRON_SECRET secret is not set in GitHub repository secrets."
+            exit 1
+          fi
+          curl -sS --fail-with-body --max-time 120 \
+            -X POST "https://employee-backend-4qte.onrender.com/api/v1/cron/daily-backup" \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            | tee response.json
+          echo ""
