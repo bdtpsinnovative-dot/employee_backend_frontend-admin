@@ -2,8 +2,8 @@ name: Keep Render Backend Awake
 
 on:
   schedule:
-    # Every 10 minutes between 08:00 and 20:50 ICT (01:00-13:50 UTC)
-    - cron: '*/10 1-13 * * *'
+    # Every 10 minutes, 24/7
+    - cron: '*/10 * * * *'
   workflow_dispatch:
 
 jobs:
